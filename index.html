@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tiles.openseamap.org; connect-src 'self' https://api.open-meteo.com https://marine-api.open-meteo.com https://tiles.openseamap.org; font-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#F3F7F6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0A0605" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Penon">
+  <meta name="description" content="Plan de navigation à voile : route selon le vent, caps et réglages de voile.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/app.css">
+  <title>Penon</title>
+</head>
+<body>
+  <div id="map" role="application" aria-label="Carte marine"></div>
+
+  <header class="topbar">
+    <span class="brand" aria-hidden="true">Penon</span>
+    <div class="top-actions">
+      <button id="btn-plans" class="icon-btn" type="button" aria-label="Plans enregistrés">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5 9 4l6 2.5L20 4v13.5L15 20l-6-2.5L4 20z"/><path d="M9 4v13.5M15 6.5V20"/></svg>
+      </button>
+      <button id="btn-settings" class="icon-btn" type="button" aria-label="Réglages">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M12 3 5 17h7"/><path d="M12 7l6 10h-6"/><path d="M4 20.5h16"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <p id="map-hint" class="map-hint" hidden></p>
+
+  <section id="sheet" class="sheet" aria-label="Plan de navigation">
+    <button id="sheet-handle" class="sheet-handle" type="button" aria-label="Agrandir le panneau"><span></span></button>
+    <div id="sheet-body" class="sheet-body"></div>
+  </section>
+
+  <section id="panel" class="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title" hidden>
+    <div class="panel-head">
+      <h2 id="panel-title"></h2>
+      <button id="panel-close" class="text-btn" type="button">Fermer</button>
+    </div>
+    <div id="panel-body" class="panel-body"></div>
+  </section>
+
+  <section id="nav" class="nav-mode" aria-label="Navigation en mer" hidden></section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <noscript>Penon a besoin de JavaScript pour calculer la route.</noscript>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

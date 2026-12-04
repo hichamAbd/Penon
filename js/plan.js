@@ -1,0 +1,157 @@
+// Turns the simulated track into the key points of the sailing plan.
+import { sailPlan, sameSails, sailSummary, describeMain, describeGenoa, trimTips, allure, apparent } from './polar.js';
+import { declination, decimalYear } from './magvar.js';
+import { TIDAL_PASSAGES, TIDE_NOTE } from './zones.js';
+import { distNm } from './geo.js';
+import { summarize } from './router.js';
+
+const MANOEUVRES = new Set(['depart', 'virement', 'empannage', 'moteur', 'voiles', 'reglage', 'passage', 'via', 'arrivee']);
+
+function sailChange(a, b) {
+  const parts = [];
+  if (a.motor !== b.motor) return parts;
+  if (b.reef > a.reef) parts.push(b.reef - a.reef === 1 ? (b.reef === 1 ? 'prendre 1 ris' : `prendre le ${b.reef}e ris`) : `prendre ${b.reef} ris`);
+  if (b.reef < a.reef) parts.push(b.reef === 0 ? 'larguer le ris' : `revenir à ${b.reef} ris`);
+  if (b.gennaker && !a.gennaker) parts.push('envoyer le gennaker');
+  if (!b.gennaker && a.gennaker) parts.push(b.genoa >= 100 ? 'affaler le gennaker, dérouler le génois' : `affaler le gennaker, génois à ${b.genoa} %`);
+  else if (!b.gennaker && b.genoa !== a.genoa) parts.push(b.genoa > a.genoa ? (b.genoa >= 100 ? 'dérouler le génois en entier' : `dérouler le génois à ${b.genoa} %`) : `rouler le génois à ${b.genoa} %`);
+  return parts;
+}
+
+function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+function details(s, boat, plan, t) {
+  const decl = declination(s.lat, s.lon, decimalYear(new Date(t)));
+  const ap = apparent(s.twa, s.tws, s.stw || 0);
+  return {
+    t, lat: s.lat, lon: s.lon,
+    hdgTrue: s.hdg, hdgMag: (s.hdg - decl + 360) % 360, decl,
+    cog: s.cog, sog: s.sog, stw: s.stw,
+    tws: s.tws, twd: s.twd, gust: s.gust, twa: s.twa,
+    side: s.twa >= 0 ? 'tribord' : 'bâbord',
+    aws: ap.aws, awa: ap.awa,
+    allure: plan.motor ? 'Au moteur' : allure(s.twa),
+    motor: plan.motor, wave: s.wave || 0, cur: s.cur || 0, curDir: s.curDir || 0,
+    plan, sails: sailSummary(plan), main: describeMain(plan), genoa: describeGenoa(plan),
+    tips: trimTips(s.twa, s.tws, s.wave || 0, plan),
+    approx: !!s.approx,
+  };
+}
+
+/** Key points and summary for a routed track. */
+export function buildPlan(r, settings) {
+  const S = r.samples, boat = settings.boat;
+  // no switching the engine on and off every few minutes
+  const motor = S.map((s) => !!s.motor);
+  const runs = [];
+  for (let i = 0; i < S.length - 1;) {
+    let j = i;
+    while (j < S.length - 1 && motor[j] === motor[i]) j++;
+    runs.push([i, j, motor[i]]);
+    i = j;
+  }
+  for (let n = 1; n < runs.length - 1; n++) {
+    const [i, j, m] = runs[n];
+    const dur = S[j].t - S[i].t;
+    if (!m && runs[n - 1][2] && runs[n + 1][2] && dur < 25 * 60e3) for (let q = i; q < j; q++) motor[q] = true;
+  }
+  for (let n = 0; n < runs.length; n++) {
+    const [i, j, m] = runs[n];
+    if (m && S[j].t - S[i].t < 8 * 60e3 && n > 0 && n < runs.length - 1 && !motor[runs[n - 1][0]] && !motor[runs[n + 1][0]]) for (let q = i; q < j; q++) motor[q] = false;
+  }
+  motor[S.length - 1] = motor[S.length - 2] ?? motor[S.length - 1];
+  const plans = S.map((s, i) => sailPlan(s.twa, s.tws, s.gust, boat, motor[i]));
+  const kps = [];
+
+  // sail plan that the crew actually follows: no back and forth for short gusts
+  const total = S[S.length - 1].dist, tEnd = S[S.length - 1].t;
+  const eff = new Array(S.length);
+  const changed = new Set();
+  let cur = plans[0];
+  eff[0] = cur;
+  for (let i = 1; i < S.length; i++) {
+    const pl = plans[i];
+    if (!sameSails(pl, cur)) {
+      if (pl.motor !== cur.motor) { cur = pl; changed.add(i); }
+      else {
+        let j = i;
+        while (j < S.length - 1 && sameSails(plans[j], pl)) j++;
+        const dur = S[j].t - S[i].t;
+        const reducing = pl.reef > cur.reef || (cur.gennaker && !pl.gennaker) || (!pl.gennaker && pl.genoa < cur.genoa);
+        if (dur >= (reducing ? 20 : 45) * 60e3 || (j >= S.length - 1 && dur >= 10 * 60e3)) { cur = pl; changed.add(i); }
+      }
+    }
+    eff[i] = cur;
+  }
+  const near = (i) => S[i].dist < 0.25 || S[i].dist > total - 0.25 || tEnd - S[i].t < 4 * 60e3;
+
+  const events = [];
+  let startIdx = 0;
+  const viaSet = new Set(r.viaIdx || []);
+  const inside = new Set();
+  let prevPlan = eff[0];
+  for (let i = 1; i < S.length - 1; i++) {
+    const p = S[i - 1], s = S[i];
+    const parts = [];
+    let type = null;
+    if (viaSet.has(i)) { type = 'via'; parts.push('point de passage'); }
+    if (motor[i - 1] && !motor[i]) { type = type || 'voiles'; parts.push('envoyer les voiles, couper le moteur'); }
+    else if (!motor[i - 1] && motor[i]) { type = type || 'moteur'; parts.push('affaler, moteur en route'); }
+    else if (!motor[i] && p.k !== s.k && p.k !== 2 && s.k !== 2) {
+      const gybe = Math.abs(s.twa) >= 90;
+      type = type || (gybe ? 'empannage' : 'virement');
+      parts.push(gybe ? 'empannage' : 'virement de bord');
+    }
+    if (changed.has(i) && !eff[i].motor && !prevPlan.motor) {
+      const ch = sailChange(prevPlan, eff[i]);
+      if (ch.length) { type = type || 'reglage'; parts.push(...ch); }
+    }
+    prevPlan = eff[i];
+    if (type && type !== 'via' && near(i)) {
+      if (S[i].dist < 0.25) startIdx = i;
+      continue;
+    }
+    if (type) events.push([type, cap(parts.join(', ')), i]);
+    for (const z of TIDAL_PASSAGES) {
+      const d = distNm(s, z);
+      if (d < z.r && !inside.has(z.name)) {
+        inside.add(z.name);
+        events.push(['passage', z.name, i, { note: z.note ? `${z.note} ${TIDE_NOTE}` : TIDE_NOTE }]);
+      } else if (d > z.r + 1) inside.delete(z.name);
+    }
+  }
+  const addAt = (type, title, i, extra = {}) => {
+    const s = S[i];
+    kps.push({ type, title, idx: i, dist: s.dist, ...details(s, boat, eff[i], s.t), ...extra });
+  };
+  addAt('depart', motor[startIdx] ? 'Départ au moteur' : 'Départ', startIdx, { t: S[0].t, lat: S[0].lat, lon: S[0].lon, dist: 0 });
+  for (const [type, title, i, extra] of events) addAt(type, title, i, extra);
+  const last = S.length - 1;
+  const endMotor = motor[Math.max(0, last - 1)];
+  kps.push({ type: 'arrivee', title: endMotor && !motor[0] ? 'Arrivée au moteur' : 'Arrivée', idx: last, dist: S[last].dist, ...details(S[Math.max(0, last - 1)], boat, eff[Math.max(0, last - 1)], S[last].t), lat: S[last].lat, lon: S[last].lon });
+
+
+  // a point every full hour, unless a manoeuvre is close by
+  const t0 = S[0].t, t1 = S[S.length - 1].t;
+  let H = Math.ceil(t0 / 3600e3) * 3600e3;
+  let j = 0;
+  const hourly = [];
+  for (; H < t1; H += 3600e3) {
+    while (j < S.length - 2 && S[j + 1].t <= H) j++;
+    if (kps.some((k) => Math.abs(k.t - H) < 12 * 60e3)) continue;
+    const a = S[j], b = S[j + 1];
+    const f = b.t > a.t ? (H - a.t) / (b.t - a.t) : 0;
+    const s = { ...a, lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f, dist: a.dist + (b.dist - a.dist) * f };
+    hourly.push({ type: 'heure', title: `Point de ${new Date(H).getHours()} h`, idx: j, dist: s.dist, ...details(s, boat, eff[j], H) });
+  }
+  const all = kps.concat(hourly).sort((a, b) => a.t - b.t || a.dist - b.dist);
+  let num = 0;
+  all.forEach((k, n) => {
+    k.n = n + 1;
+    k.manoeuvre = MANOEUVRES.has(k.type);
+    if (k.manoeuvre) k.num = ++num;
+    const nxt = all[n + 1];
+    k.toNext = nxt ? nxt.dist - k.dist : 0;
+  });
+  return { kps: all, summary: summarize(S) };
+}
