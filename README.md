@@ -11,7 +11,7 @@ Ouvre le lien dans Safari, touche Partager, puis « Sur l’écran d’accueil �
 
 ## Ce que fait l’appli
 
-- Route calculée avec les prévisions de vent, de vagues et de courant (Open-Meteo), en évitant la terre, quelques hauts-fonds connus et en gardant la distance à la côte que tu choisis.
+- Route calculée avec les prévisions de vent, de vagues et de courant (Open-Meteo), en évitant la terre et les fonds trop faibles pour ton tirant d’eau et ton pied de pilote à marée basse (profondeurs EMODnet), et en gardant la distance à la côte que tu choisis.
 - Feuille de route : virements, empannages, prises de ris, changements de voile, moteur, passages à fort courant, et un point par heure.
 - Comparaison des départs toutes les 3 heures sur 3 jours, avec le meilleur créneau.
 - Suivi en mer avec le GPS : prochaine manœuvre, cap compas, écart à la route, arrivée prévue.
@@ -30,5 +30,5 @@ Penon aide à préparer une navigation. Il ne remplace ni une carte marine offic
 ## Sources et licences
 
 Vent, vagues et courants : Open-Meteo (CC BY 4.0). Balises : OpenSeaMap (CC BY-SA). Côtes de France : IGN Admin Express via france-geojson (Licence Ouverte).
-Autres côtes : Natural Earth (domaine public). Ports : UN/LOCODE. Déclinaison : WMM 2025 (NOAA, BGS). Carte : Leaflet (BSD-2).
+Autres côtes : Natural Earth (domaine public). Profondeurs : EMODnet Bathymetry (CC BY 4.0). Ports : UN/LOCODE. Déclinaison : WMM 2025 (NOAA, BGS). Carte : Leaflet (BSD-2).
 Polices : Fira Sans et Lora (SIL Open Font License, voir `fonts/`).

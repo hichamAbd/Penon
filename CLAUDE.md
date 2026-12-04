@@ -14,6 +14,15 @@ Decisions:
 - Boat: cruising monohull 11–13 m. Sails: mainsail with 2 or 3 reefs, furling genoa, gennaker (all user settings).
 - Routing: automatic (weather routing, avoids land, tacks) and editable: drag a manoeuvre marker to make the route pass there (becomes a via point, undo toast).
 - Harbours (asked by his sailing friend): when the departure/arrival is within 0.8 mile of a listed port, the boat is under engine for the first/last mile and through the exit/approach channel (if the engine setting is on), and the gennaker is never used within 2 miles of those ports (`PORT_MOTOR_NM`, `PORT_NO_GENNAKER_NM` in `js/router.js`; the gennaker comes down as soon as that zone starts, see `js/plan.js`).
+- Depth (asked by his sailing friend after a route ran aground): EMODnet Bathymetry DTM (≈115 m, referred to LAT), built into
+  `data/depth/` by the GitHub workflow `.github/workflows/depth.yml` + `tools/build_depth.py` (sessions cannot reach EMODnet, Actions can;
+  re-run it from the Actions tab or by pushing a change to the script). 0.25° tiles of 240×240 bytes, zlib, read with
+  `DecompressionStream` (`js/depth.js`). The app asks draft + under-keel clearance ("pied de pilote", panel "Ton bateau" before the first
+  route, a row in the planning form, Réglages). Routing forbids water whose depth (widened by ~1 cell, `safe` in `js/router.js`) is under
+  draft + clearance, except within `exitR` of departure/arrival where the tide decides: there the plan warns if the channel (beyond 0.5 mile
+  from the port, at least 0.2 mile long) is too shallow at low tide. Harbour exits follow deep water when they can (weighted flood fill).
+  Where tacking is impossible (a pass), the engine is allowed at 2.5× cost. The chart shades water too shallow for the boat (blue) and
+  drying areas (green) from zoom 9. Tiles that fail to load count as unknown and the result says so.
 - Priority: comfort and safety: avoids close-hauled and strong wind, user limits (max mean wind, max waves, min distance to coast), engine when the wind drops.
 - Departure: he picks date/time; the app compares departures every 3 h over 3 days and suggests a better slot.
 - Data sources (he accepted these outside servers): Open-Meteo forecast + marine API (no key; Windy's API costs 990 €/yr so it is only a "Voir sur Windy" link), OpenSeaMap seamark tiles. Nothing else leaves the phone.
@@ -31,7 +40,7 @@ Decisions:
 ## House rules (apply silently)
 
 Light and dark follow the phone. No tracking, ads, accounts, cookies, CDNs: fonts and Leaflet are in the repo. CSP in `index.html`
-allows only self + api.open-meteo.com + marine-api.open-meteo.com + tiles.openseamap.org. Works offline after first load.
+allows only self (depth data included) + api.open-meteo.com + marine-api.open-meteo.com + tiles.openseamap.org. Works offline after first load.
 Fewest permissions (geolocation only when he taps "Ma position" or "Suivre en mer"). Storage keys start with `penon`.
 Public repo: no personal data. Plain HTML/CSS/JS, no build step.
 
@@ -48,6 +57,7 @@ Public repo: no personal data. Plain HTML/CSS/JS, no build step.
 - `js/polar.js` — generic 12 m cruiser polar (scaled by length), reef thresholds `REEF_STEPS` (also shown as a table in Réglages), trim tips, allure names.
 - `js/magvar.js` — WMM 2025 declination (checked against the WMM test value).
 - `js/zones.js` — tidal passages (alerts) and shoal circles (avoided). Approximate, hand-placed.
+- `js/depth.js` — depth index and tiles, lookup and raster for the router, tiles for the chart.
 - `js/store.js`, `js/gpx.js`, `sw.js`, `manifest.webmanifest`, `icons/`.
 - `data/` — built by `tools/build_geo.py` from france-geojson (IGN Admin Express), Natural Earth 10 m countries and UN/LOCODE
   (+ a hand-made list of marinas in the script). Sources are not in the repo: clone them with git (github.com works from a session):

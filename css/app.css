@@ -10,6 +10,8 @@
   --land: #E9DDB1;
   --coast: #2F3E48;
   --band: #D2E5EE;
+  --shallow: #A6CBE4;
+  --drying: #C9D4A2;
   --grid: rgba(47, 62, 72, 0.10);
   --ink: #142430;
   --ink-2: #4E5E69;
@@ -43,6 +45,8 @@
     --land: #1D110E;
     --coast: #7A2C21;
     --band: #170A08;
+    --shallow: #2E0E0A;
+    --drying: #22180C;
     --grid: rgba(150, 50, 36, 0.16);
     --ink: #F0644F;
     --ink-2: #B9503F;

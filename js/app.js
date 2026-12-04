@@ -7,6 +7,7 @@ import { SHOALS } from './zones.js';
 import { declination } from './magvar.js';
 import { toGPX } from './gpx.js';
 import { REEF_STEPS, GUST_MARGIN } from './polar.js';
+import { depthRaster, loadDepthIndex } from './depth.js';
 
 /* ---------- helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -96,7 +97,11 @@ async function init() {
   map.fitBounds([[42.3, -5.2], [51.1, 9.6]]);
   geo = await loadGeo();
   try { await Promise.all([document.fonts.load('italic 12px Lora'), document.fonts.load('500 12px "Fira Sans"')]); } catch { /* fonts are optional */ }
-  chart = chartLayer(geo, { marginNm: () => state.settings.limits.coastNm }).addTo(map);
+  chart = chartLayer(geo, {
+    marginNm: () => state.settings.limits.coastNm,
+    needCode: () => Math.round((state.settings.boat.draft + state.settings.boat.clearance) * 10),
+  }).addTo(map);
+  loadDepthIndex().then((ix) => { if (ix) chart.redraw(); });
   seamarks = L.tileLayer('https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png', {
     minZoom: 9, maxZoom: 17, maxNativeZoom: 18, className: 'seamark-tiles', referrerPolicy: 'no-referrer', opacity: 1,
   }).addTo(map);
@@ -191,6 +196,11 @@ function renderPlan() {
         <input id="dep-input" type="datetime-local" value="${isoLocal(state.dep)}" min="${isoLocal(Date.now() - 3600e3)}" max="${isoLocal(Date.now() + Math.min(4.5, modelInfo(state.settings.weatherModel).days - 0.25) * 86400e3)}">
         <span></span>
       </label>
+      <button class="row" type="button" id="keel-row">
+        <span class="label">Eau sous la quille</span>
+        <span>${nf1.format(state.settings.boat.draft)} m <span class="small muted">de tirant d’eau, plus ${nf1.format(state.settings.boat.clearance)} m de pied de pilote</span></span>
+        <span class="chev" aria-hidden="true">›</span>
+      </button>
       <button class="row" type="button" id="model-row">
         <span class="label">Météo</span>
         <span>${esc(modelInfo(state.settings.weatherModel).name)} <span class="small muted">${esc(modelInfo(state.settings.weatherModel).by)}</span></span>
@@ -209,6 +219,7 @@ function renderPlan() {
   };
   $('go').onclick = () => { state.editing = false; computeRoute(); };
   $('model-row').onclick = chooseModel;
+  $('keel-row').onclick = () => askBoat(null);
   if ($('back-result')) $('back-result').onclick = () => { state.editing = false; render(); };
   if ($('clear-vias')) $('clear-vias').onclick = () => { state.vias = []; render(); };
   setSheet(false);
@@ -317,6 +328,7 @@ function setBusy(msg) {
 
 async function computeRoute(opts = {}) {
   if (!state.A || !state.B) { state.error = 'Choisis un départ et une arrivée.'; render(); return; }
+  if (!state.settings.boat.draftAsked) { askBoat(() => computeRoute(opts)); return; }
   if (distNm(state.A, state.B) < 0.3 && !state.vias.length) { state.error = 'Le départ et l’arrivée sont presque au même endroit.'; render(); return; }
   if (state.dep < Date.now() - 3 * 3600e3) state.dep = nextHour();
   state.error = '';
@@ -342,6 +354,9 @@ async function computeRoute(opts = {}) {
     await new Promise((r) => setTimeout(r, 30));
     const proj = makeProj(pb.proj.lat0, pb.proj.lon0);
     const r = rasterLand(geo, proj, pb.box, pb.px);
+    r.depth = await depthRaster(proj, pb.box, pb.px, r.w, r.h);
+    state.noDepth = !r.depth;
+    state.depthMissing = r.depth ? r.depth.missing || 0 : 0;
     const shoals = SHOALS.filter((s) => points.every((p) => distNm(p, s) > s.r + 0.2));
     const job = { mask: { ...pb, ...r }, settings: state.settings, weather: state.weather, points, shoals, dep: state.dep };
     const res = await routeRunner.run('route', job);
@@ -487,6 +502,16 @@ function renderResult() {
   if (man.length) facts.push(man.join(' et '));
   if (s.motorH > 0.05) facts.push(`${fmtDur(s.motorH)} au moteur`);
   if (s.maxWave > 0.2) facts.push(`mer jusqu’à ${nf1.format(s.maxWave)} m`);
+  let depthLine = '';
+  if (state.noDepth) depthLine = 'Profondeurs non disponibles pour ce calcul : la route ne tient pas compte du tirant d’eau.';
+  else if (state.depthMissing) depthLine = 'Une partie des profondeurs n’a pas pu être chargée (pas de réseau ?) : à ces endroits, la route ne tient pas compte du tirant d’eau. Recalcule une fois connecté.';
+  else if (s.depthMin != null) {
+    const need = nf1.format((s.depthNeed || 0) / 10);
+    depthLine = s.depthMin >= 201 || s.depthMin === 255
+      ? `Plus de 20 m d’eau à marée basse sur toute la route, hors abords des ports.`
+      : `Au moins ${nf1.format(s.depthMin / 10)} m d’eau à marée basse sur la route, hors abords des ports (il t’en faut ${need}).`;
+    if (s.tideStart || s.tideEnd) depthLine += ` Attention : ${s.tideStart && s.tideEnd ? 'les chenaux de sortie et d’arrivée demandent' : s.tideStart ? 'le chenal de sortie demande' : 'le chenal d’arrivée demande'} sans doute assez de marée (voir la feuille de route).`;
+  }
   const c = state.weather ? new Date(state.weather.fetchedAt) : null;
   const center = r.poly[Math.floor(r.poly.length / 2)];
   const windy = `https://www.windy.com/?${center.lat.toFixed(3)},${center.lon.toFixed(3)},9`;
@@ -499,6 +524,7 @@ function renderResult() {
       <div class="inst"><span class="inst-label">Arrivée</span><span class="inst-val">${fmtTime(r.arr)}</span></div>
     </div>
     <p class="facts">${esc(facts.join(', '))}.</p>
+    ${depthLine ? `<p class="facts">${esc(depthLine)}</p>` : ''}
     <p class="facts">Modèle météo : ${esc(modelInfo(state.weather?.model).name)}, ${esc(modelInfo(state.weather?.model).by)}. <button class="text-btn" type="button" id="b-model">Changer de modèle</button></p>
     ${state.stale ? '<p class="notice">Tes réglages ont changé depuis ce calcul. <button class="text-btn" type="button" id="recalc">Recalculer</button></p>' : ''}
     <div class="btn-row">
@@ -512,7 +538,7 @@ function renderResult() {
     <ol class="kps" id="kps">${r.kps.map(kpRow).join('')}</ol>
     <h3 class="section-title">Autres départs sur 3 jours</h3>
     <div class="windows" id="windows"></div>
-    <p class="notice">Penon aide à préparer la navigation. Il ne connaît pas tous les rochers et hauts-fonds : vérifie la route sur une carte marine à jour avant de partir.${c ? ` Prévision ${esc(modelInfo(state.weather.model).name)} chargée le ${esc(fmtDay(c))} à ${fmtTime(c)} ; vagues et courants : modèles par défaut d’Open-Meteo.` : ''}</p>
+    <p class="notice">Sur la carte, en bleu : moins de ${nf1.format(state.settings.boat.draft + state.settings.boat.clearance)} m d’eau à marée basse ; en vert : zones qui découvrent. Profondeurs EMODnet à environ 115 m près : une roche isolée peut ne pas y figurer. Penon aide à préparer la navigation : vérifie la route sur une carte marine à jour avant de partir.${c ? ` Prévision ${esc(modelInfo(state.weather.model).name)} chargée le ${esc(fmtDay(c))} à ${fmtTime(c)} ; vagues et courants : modèles par défaut d’Open-Meteo.` : ''}</p>
   `;
   $('b-nav').onclick = startNav;
   $('b-save').onclick = savePlan;
@@ -775,6 +801,11 @@ function openSettings() {
     <div class="field"><span class="flabel">Bandes de ris sur ta grand-voile</span>${seg('reefs', S.boat.reefs, [[2, '2 bandes'], [3, '3 bandes']])}
       <span class="help">C’est le nombre de ris que tu peux prendre au maximum. Penon ne t’en proposera jamais plus.</span>
       <div id="reef-guide">${reefGuide(S.boat.reefs)}</div></div>
+    <div class="field"><label for="draft">Tirant d’eau <output id="draft-o">${nf1.format(S.boat.draft)} m</output></label>
+      <input type="range" id="draft" min="0.8" max="3.5" step="0.1" value="${S.boat.draft}"></div>
+    <div class="field"><label for="clear">Pied de pilote <output id="clear-o">${nf1.format(S.boat.clearance)} m</output></label>
+      <input type="range" id="clear" min="0.3" max="3" step="0.1" value="${S.boat.clearance}">
+      <span class="help">La route garde au moins tirant d’eau plus pied de pilote à marée basse, sauf aux abords des ports où la marée décide.</span></div>
     <div class="field"><label class="switch" for="genn">Gennaker à bord <input type="checkbox" id="genn" ${S.boat.gennaker ? 'checked' : ''}></label></div>
 
     <h3 class="section-title">Limites</h3>
@@ -808,7 +839,8 @@ function openSettings() {
       <p>Penon calcule une route à la voile entre deux points, avec les caps à suivre et les réglages de voile, pour un monocoque de croisière de 11 à 13 mètres. Ses vitesses viennent d’une polaire type, pas de celle de ton bateau.</p>
       <p>Tout reste sur ce téléphone. Pour la météo, seules les coordonnées de la zone sont envoyées à Open-Meteo. Les balises viennent d’OpenSeaMap.</p>
       <p>Penon ne remplace ni une carte marine officielle à jour, ni le bulletin météo marine, ni l’annuaire des marées. Les courants viennent d’un modèle à maille de 8 km, peu précis près des côtes.</p>
-      <p>Sources : vent, vagues et courants <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0) ; balises <a href="https://www.openseamap.org" target="_blank" rel="noopener">OpenSeaMap</a> (CC BY-SA) ; côtes de France IGN Admin Express via france-geojson (Licence Ouverte) ; autres côtes Natural Earth ; ports UN/LOCODE ; déclinaison WMM 2025 (NOAA, BGS).</p>
+      <p>Profondeurs : EMODnet Bathymetry (coordonné par le Shom), grille d’environ 115 m rapportée aux plus basses mers astronomiques. Penon garde la valeur la moins profonde de chaque case et de ses voisines, mais une roche isolée peut manquer.</p>
+    <p>Sources : vent, vagues et courants <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0) ; balises <a href="https://www.openseamap.org" target="_blank" rel="noopener">OpenSeaMap</a> (CC BY-SA) ; côtes de France IGN Admin Express via france-geojson (Licence Ouverte) ; autres côtes Natural Earth ; ports UN/LOCODE ; déclinaison WMM 2025 (NOAA, BGS) ; profondeurs EMODnet Bathymetry (CC BY 4.0).</p>
     </div>
   `);
   const on = (id, ev, fn) => $(id).addEventListener(ev, fn);
@@ -818,6 +850,8 @@ function openSettings() {
   on('genn', 'change', (e) => { S.boat.gennaker = e.target.checked; changed(); });
   const slider = (id, set, fmt) => on(id, 'input', (e) => { set(+e.target.value); $(`${id}-o`).textContent = fmt(+e.target.value); changed(); });
   slider('maxw', (v) => (S.limits.maxWind = v), (v) => `${v} nœuds`);
+  slider('draft', (v) => { S.boat.draft = v; S.boat.draftAsked = true; }, (v) => `${nf1.format(v)} m`);
+  slider('clear', (v) => { S.boat.clearance = v; S.boat.draftAsked = true; }, (v) => `${nf1.format(v)} m`);
   slider('maxs', (v) => (S.limits.maxWave = v), (v) => `${nf1.format(v)} m`);
   slider('coast', (v) => (S.limits.coastNm = v), (v) => `${nf1.format(v)} mille`);
   slider('motb', (v) => (S.limits.motor.below = v), (v) => `${nf1.format(v)} nœuds`);
@@ -826,6 +860,35 @@ function openSettings() {
   on('dauto', 'change', (e) => { S.declination.auto = e.target.checked; $('dman').hidden = e.target.checked; changed(); });
   on('dval', 'change', (e) => { const v = parseFloat(String(e.target.value).replace(',', '.')); if (!Number.isNaN(v)) { S.declination.value = Math.max(-10, Math.min(10, v)); changed(); } });
   on('reset', 'click', () => { state.settings = structuredClone(DEFAULTS); saveSettings(state.settings); if (state.result) state.stale = true; chart.redraw(); openSettings(); toast('Réglages de départ rétablis.'); });
+}
+
+/** Asks the draft and the under-keel clearance (first route, or from the planning form). */
+function askBoat(then) {
+  const B = state.settings.boat;
+  openPanel('Ton bateau', `
+    <p class="muted" style="margin-top:14px">Penon ne fait passer la route que là où il reste assez d’eau à marée basse (zéro des cartes) : ton tirant d’eau plus le pied de pilote que tu veux garder.</p>
+    <div class="field"><label for="ab-draft">Tirant d’eau <output id="ab-draft-o">${nf1.format(B.draft)} m</output></label>
+      <input type="range" id="ab-draft" min="0.8" max="3.5" step="0.1" value="${B.draft}"></div>
+    <div class="field"><label for="ab-clear">Pied de pilote <output id="ab-clear-o">${nf1.format(B.clearance)} m</output></label>
+      <input type="range" id="ab-clear" min="0.3" max="3" step="0.1" value="${B.clearance}">
+      <span class="help">L’eau que tu veux garder sous la quille. Prends plus large par mer formée.</span></div>
+    <p class="facts" id="ab-sum">Il te faudra au moins ${nf1.format(B.draft + B.clearance)} m d’eau.</p>
+    <div class="btn-row"><button class="btn btn-primary wide" type="button" id="ab-ok">${then ? 'Enregistrer et calculer' : 'Enregistrer'}</button></div>
+  `);
+  let draft = B.draft, clear = B.clearance;
+  const upd = () => { $('ab-sum').textContent = `Il te faudra au moins ${nf1.format(draft + clear)} m d’eau.`; };
+  $('ab-draft').oninput = (e) => { draft = +e.target.value; $('ab-draft-o').textContent = `${nf1.format(draft)} m`; upd(); };
+  $('ab-clear').oninput = (e) => { clear = +e.target.value; $('ab-clear-o').textContent = `${nf1.format(clear)} m`; upd(); };
+  $('ab-ok').onclick = () => {
+    const changed = draft !== B.draft || clear !== B.clearance;
+    Object.assign(B, { draft, clearance: clear, draftAsked: true });
+    saveSettings(state.settings);
+    chart.redraw();
+    closePanel();
+    if (then) then();
+    else if (changed && state.result) computeRoute({ noFit: true });
+    else render();
+  };
 }
 
 /** Lets him pick the wind model; recalculates the route if there is one. */

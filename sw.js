@@ -1,13 +1,15 @@
 // Offline support: the app and its data are cached on install;
 // OpenSeaMap tiles are kept once seen. Weather is never cached here (plans keep their own copy).
-const VERSION = 'penon-v4';
+const VERSION = 'penon-v5';
+const DEPTH = `${VERSION}-depth`;
 const TILES = 'penon-tiles';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/chart.js', 'js/geo.js', 'js/gpx.js', 'js/magvar.js', 'js/plan.js', 'js/polar.js',
+  'js/app.js', 'js/chart.js', 'js/depth.js', 'js/geo.js', 'js/gpx.js', 'js/magvar.js', 'js/plan.js', 'js/polar.js',
   'js/router.js', 'js/store.js', 'js/weather.js', 'js/worker.js', 'js/zones.js',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
   'data/land-hi.json', 'data/land-lo.json', 'data/coast-hi.json', 'data/coast-lo.json', 'data/ports.json',
+  'data/depth/index.json',
   'fonts/FiraSans-Regular.woff', 'fonts/FiraSans-Medium.woff', 'fonts/FiraSans-SemiBold.woff', 'fonts/Lora.woff', 'fonts/Lora-Italic.woff',
   'icons/icon.svg', 'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
@@ -19,7 +21,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('penon-') && k !== VERSION && k !== TILES).map((k) => caches.delete(k))))
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('penon-') && k !== VERSION && k !== TILES && k !== DEPTH).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
@@ -47,6 +49,22 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (url.origin !== self.location.origin) return;
+  // depth tiles: kept once loaded, so a planned route still works at sea
+  if (url.pathname.includes('/data/depth/')) {
+    const isIndex = url.pathname.endsWith('index.json');
+    e.respondWith(caches.open(DEPTH).then(async (c) => {
+      const hit = (await c.match(e.request)) || (await caches.match(e.request, { ignoreSearch: true }));
+      if (hit && !isIndex) return hit;
+      try {
+        const res = await fetch(e.request);
+        if (res.ok) c.put(e.request, res.clone());
+        return res;
+      } catch {
+        return hit || new Response('', { status: 504 });
+      }
+    }));
+    return;
+  }
   e.respondWith(caches.open(VERSION).then(async (c) => {
     const hit = await c.match(e.request, { ignoreSearch: true });
     if (hit) return hit;

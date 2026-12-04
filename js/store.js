@@ -3,7 +3,7 @@ const KEY = 'penon.settings';
 const DB = 'penon';
 
 export const DEFAULTS = {
-  boat: { length: 12, reefs: 3, gennaker: true },
+  boat: { length: 12, reefs: 3, gennaker: true, draft: 1.9, clearance: 1.0, draftAsked: false },
   limits: { maxWind: 25, maxWave: 2.5, coastNm: 0.5, motor: { on: true, below: 3, speed: 6 } },
   declination: { auto: true, value: 0 },
   weatherModel: 'best_match',

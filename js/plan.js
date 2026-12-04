@@ -5,6 +5,40 @@ import { TIDAL_PASSAGES, TIDE_NOTE } from './zones.js';
 import { distNm } from './geo.js';
 import { summarize } from './router.js';
 
+const fmtDepth = (code) => (code >= 201 ? 'plus de 20 m' : code === 0 ? '0 m (ça découvre)' : `${(code / 10).toFixed(1).replace('.', ',')} m`);
+
+/** Shallowest water near the departure, near the arrival and on the rest of the route. */
+function depthCheck(S, settings) {
+  const need = Math.round(((settings.boat.draft || 0) + (settings.boat.clearance || 0)) * 10);
+  const A = S[0], B = S[S.length - 1];
+  const m = { start: 255, end: 255, '': 255 };
+  const shallowLen = { start: 0, end: 0 };
+  for (let i = 0; i < S.length - 1; i++) {
+    const s = S[i];
+    if (s.depth == null || s.depth === 255) continue;
+    const z = s.zone || '';
+    if (!z) { m[''] = Math.min(m[''], s.depth); continue; }
+    // the harbour itself and its first half mile are finer than the depth grid (about 115 m): left to the chart
+    if (distNm(s, z === 'start' ? A : B) < 0.5) continue;
+    if (s.depth < need) shallowLen[z] += S[i + 1].dist - s.dist;
+    m[z] = Math.min(m[z], s.depth);
+  }
+  // a single shallow cell next to the channel is noise; warn when it lasts a little
+  if (shallowLen.start < 0.2) m.start = Math.max(m.start, need);
+  if (shallowLen.end < 0.2) m.end = Math.max(m.end, need);
+  const needTxt = fmtDepth(need);
+  const note = (code, where) => {
+    if (code === 255 || code >= need) return null;
+    if (code === 0) return `${where} découvre par endroits à marée basse d’après la carte des profondeurs (il te faut ${needTxt} d’eau). Vérifie sur la carte marine et passe avec assez de marée (annuaire des marées).`;
+    return `${where} : ${fmtDepth(code)} d’eau à marée basse par endroits d’après la carte des profondeurs, il te faut ${needTxt}. Vérifie sur la carte marine et passe avec au moins ${fmtDepth(need - code).replace(' m', '\u00a0m')} de marée (annuaire des marées).`;
+  };
+  return {
+    need, min: m[''], minStart: m.start, minEnd: m.end,
+    startNote: note(m.start, 'Le chenal de sortie'),
+    endNote: note(m.end, 'Le chenal d’arrivée'),
+  };
+}
+
 const MANOEUVRES = new Set(['depart', 'virement', 'empannage', 'moteur', 'voiles', 'reglage', 'passage', 'via', 'arrivee']);
 
 function sailChange(a, b) {
@@ -151,6 +185,10 @@ export function buildPlan(r, settings) {
     const s = { ...a, lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f, dist: a.dist + (b.dist - a.dist) * f };
     hourly.push({ type: 'heure', title: `Point de ${new Date(H).getHours()} h`, idx: j, dist: s.dist, ...details(s, boat, eff[j], H) });
   }
+  const dc = depthCheck(S, settings);
+  const dep = kps.find((k) => k.type === 'depart'), arr = kps.find((k) => k.type === 'arrivee');
+  if (dc.startNote && dep) dep.note = dep.note ? `${dep.note} ${dc.startNote}` : dc.startNote;
+  if (dc.endNote && arr) arr.note = arr.note ? `${arr.note} ${dc.endNote}` : dc.endNote;
   const all = kps.concat(hourly).sort((a, b) => a.t - b.t || a.dist - b.dist);
   let num = 0;
   all.forEach((k, n) => {
@@ -160,5 +198,5 @@ export function buildPlan(r, settings) {
     const nxt = all[n + 1];
     k.toNext = nxt ? nxt.dist - k.dist : 0;
   });
-  return { kps: all, summary: summarize(S) };
+  return { kps: all, summary: { ...summarize(S), depthMin: dc.min, depthNeed: dc.need, tideStart: !!dc.startNote, tideEnd: !!dc.endNote } };
 }

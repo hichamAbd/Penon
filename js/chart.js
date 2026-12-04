@@ -1,8 +1,14 @@
 // Draws the base chart (sea, land, coastline, safety band, harbours, shoals)
 // on canvas tiles from the bundled coastline data. Works offline.
 import { SHOALS } from './zones.js';
+import { tileKeys, loadTiles, loadedTile } from './depth.js';
 
 const TILE = 256;
+
+function Y0(lat) {
+  const s = Math.sin((lat * Math.PI) / 180);
+  return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI);
+}
 
 function inv(my) {
   const n = Math.PI - 2 * Math.PI * my;
@@ -15,6 +21,7 @@ function colours() {
   return {
     sea: v('--sea'), land: v('--land'), coast: v('--coast'), band: v('--band'),
     grid: v('--grid'), label: v('--ink-2'), shoal: v('--ink-3'),
+    shallow: v('--shallow'), drying: v('--drying'),
   };
 }
 
@@ -41,18 +48,64 @@ function anchor(ctx, x, y, c) {
 export function chartLayer(geo, opts) {
   let C = colours();
   const Layer = L.GridLayer.extend({
-    createTile(coords) {
+    createTile(coords, done) {
       const tile = document.createElement('canvas');
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       tile.width = TILE * dpr; tile.height = TILE * dpr;
       const ctx = tile.getContext('2d');
       ctx.scale(dpr, dpr);
-      draw(ctx, coords);
+      const keys = coords.z >= 9 ? depthKeys(coords) : [];
+      const paint = () => { draw(ctx, coords, keys); done(null, tile); };
+      if (keys.length && keys.some((k) => !loadedTile(k))) loadTiles(keys).then(paint, paint);
+      else setTimeout(paint, 0);
       return tile;
     },
   });
 
-  function draw(ctx, { x, y, z }) {
+  function depthKeys({ x, y, z }) {
+    const scale = TILE * 2 ** z;
+    const lonW = ((x * TILE) / scale) * 360 - 180, lonE = (((x + 1) * TILE) / scale) * 360 - 180;
+    return tileKeys(inv(((y + 1) * TILE) / scale), lonW, inv((y * TILE) / scale), lonE);
+  }
+
+  /** Water too shallow for the boat at low tide, and areas that dry, as on a paper chart. */
+  function drawDepth(ctx, keys, scale, ox, oy, z) {
+    const need = opts.needCode();
+    const st = z >= 10 ? 1 : 2; // every other cell when zoomed out
+    for (const k of keys) {
+      const t = loadedTile(k);
+      if (!t) continue;
+      const [a, b] = k.split('_').map(Number);
+      const latN = (a + 1) / 4, lonW = b / 4, step = 1 / 960;
+      const colX = (c) => ((lonW + c * step + 180) / 360) * scale - ox;
+      for (let r = 0; r < 240; r += st) {
+        const yTop = Y0(latN - r * step) * scale - oy, yBot = Y0(latN - (r + st) * step) * scale - oy;
+        if (yBot < 0 || yTop > TILE) continue;
+        let c = 0;
+        while (c < 240) {
+          const v = t[r * 240 + c];
+          const cls = v === 0 ? 2 : v < need ? 1 : 0;
+          let e = c + st;
+          while (e < 240) {
+            const w = t[r * 240 + e];
+            if ((w === 0 ? 2 : w < need ? 1 : 0) !== cls) break;
+            e += st;
+          }
+          e = Math.min(e, 240);
+          if (cls) {
+            const x0 = colX(c), x1 = colX(e);
+            if (x1 >= 0 && x0 <= TILE) {
+              ctx.fillStyle = cls === 2 ? C.drying : C.shallow;
+              ctx.fillRect(x0, yTop, x1 - x0 + 0.3, yBot - yTop + 0.3);
+            }
+          }
+          c = e;
+        }
+      }
+    }
+  }
+
+  function draw(ctx, { x, y, z }, depthTiles = []) {
     const scale = TILE * 2 ** z, ox = x * TILE, oy = y * TILE;
     const lonW = (ox / scale) * 360 - 180, lonE = ((ox + TILE) / scale) * 360 - 180;
     const latN = inv(oy / scale), latS = inv((oy + TILE) / scale);
@@ -97,6 +150,8 @@ export function chartLayer(geo, opts) {
       for (const l of coast) if (hit(l.b)) pathLine(l.ring);
       ctx.stroke();
     }
+
+    if (depthTiles.length) drawDepth(ctx, depthTiles, scale, ox, oy, z);
 
     ctx.fillStyle = C.land; ctx.strokeStyle = C.land; ctx.lineWidth = 1; ctx.lineJoin = 'round';
     for (const p of land) {

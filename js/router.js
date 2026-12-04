@@ -112,6 +112,34 @@ export function prepare(job) {
   const proj = makeProj(mask.proj.lat0, mask.proj.lon0);
   const { x0, y0, x1, y1 } = mask.box;
   const { w, h, px, land } = mask;
+  // water depth (codes, see js/depth.js) and what the boat needs: draft + under-keel clearance
+  const depth = mask.depth || null;
+  const need = Math.round(((settings.boat.draft || 0) + (settings.boat.clearance || 0)) * 10);
+  // for choosing the route, shallow water is widened by about one depth cell (115 m),
+  // because a cell's mean depth can hide a shallower spot next to it
+  let safe = null;
+  if (depth) {
+    const rad = Math.max(1, Math.round(0.062 / px));
+    const tmp = new Uint8Array(w * h);
+    safe = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        let m = 201;
+        const a = Math.max(0, x - rad), b = Math.min(w - 1, x + rad);
+        for (let k = a; k <= b; k++) { const v = depth[row + k]; if (v < m) m = v; }
+        tmp[row + x] = m;
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) {
+        let m = 201;
+        const a = Math.max(0, y - rad), b = Math.min(h - 1, y + rad);
+        for (let k = a; k <= b; k++) { const v = tmp[k * w + x]; if (v < m) m = v; }
+        safe[y * w + x] = m;
+      }
+    }
+  }
   const dist = distanceField(land, w, h, px);
   const margin = settings.limits.coastNm;
   const ends = job.points.map((p) => proj.toXY(p.lat, p.lon));
@@ -128,6 +156,8 @@ export function prepare(job) {
     for (const e of ends) if ((x - e.x) ** 2 + (y - e.y) ** 2 < exitR * exitR) return true;
     return false;
   };
+  const abEnds = [ends[0], ends[ends.length - 1]];
+  const nearAB = (x, y) => abEnds.some((e) => (x - e.x) ** 2 + (y - e.y) ** 2 < exitR * exitR);
   const inShoal = (x, y) => {
     for (const s of shoals) if ((x - s.x) ** 2 + (y - s.y) ** 2 < s.r * s.r) return true;
     return false;
@@ -137,8 +167,37 @@ export function prepare(job) {
     const i = pix(x, y);
     if (i < 0 || land[i]) return true;
     if (raw) return false;
-    if (dist[i] < margin && !nearEnd(x, y)) return true;
+    const ne = nearEnd(x, y);
+    if (dist[i] < margin && !ne) return true;
+    // too shallow at low tide (allowed close to the departure and arrival, where the tide decides)
+    if (safe && !nearAB(x, y) && safe[i] < need) return true;
     return inShoal(x, y);
+  };
+  /** shallowest depth code along a segment (255 when unknown all along) */
+  const minDepth = (ax, ay, bx, by) => {
+    if (!depth) return 255;
+    const L = Math.hypot(bx - ax, by - ay);
+    const n = Math.max(1, Math.ceil(L / px));
+    let m = 255;
+    for (let s = 0; s <= n; s++) {
+      const i = pix(ax + ((bx - ax) * s) / n, ay + ((by - ay) * s) / n);
+      if (i >= 0 && depth[i] !== 255 && depth[i] < m) m = depth[i];
+    }
+    return m;
+  };
+  /** same, ignoring the water close to the departure and the arrival */
+  const minDepthAway = (ax, ay, bx, by) => {
+    if (!depth) return 255;
+    const L = Math.hypot(bx - ax, by - ay);
+    const n = Math.max(1, Math.ceil(L / px));
+    let m = 255;
+    for (let s = 0; s <= n; s++) {
+      const x = ax + ((bx - ax) * s) / n, y = ay + ((by - ay) * s) / n;
+      if (nearAB(x, y)) continue;
+      const i = pix(x, y);
+      if (i >= 0 && safe[i] < m) m = safe[i];
+    }
+    return m;
   };
   const segClear = (ax, ay, bx, by, raw = false) => {
     const L = Math.hypot(bx - ax, by - ay);
@@ -171,7 +230,11 @@ export function prepare(job) {
           const ii = i + di, jj = j + dj;
           if (ii < 0 || jj < 0 || ii >= ny || jj >= nx) continue;
           const m = ii * nx + jj;
-          if (nav[m] && comp[m] < 0) { comp[m] = label; q[qt++] = m; }
+          if (!nav[m] || comp[m] >= 0) continue;
+          // neighbours count as joined only if a boat can go straight from one to the other
+          const ax = x0 + (j + 0.5) * cell, ay = y0 + (i + 0.5) * cell;
+          if (!segClear(ax, ay, ax + dj * cell, ay + di * cell)) continue;
+          comp[m] = label; q[qt++] = m;
         }
       }
       if (qt > mainSize) { mainSize = qt; main = label; }
@@ -218,22 +281,26 @@ export function prepare(job) {
       if (best < 0) return null;
       r0 = Math.floor(best / w); c0 = best % w;
     }
-    // breadth-first search in a window of about 8 miles around the point
-    const R = Math.ceil(12 / px);
+    // cheapest water path in a window around the point: deep water costs little,
+    // water too shallow for the boat costs a lot, so the path keeps to the channels
+    const R = Math.min(Math.ceil(12 / px), 700);
     const wr0 = Math.max(0, r0 - R), wc0 = Math.max(0, c0 - R);
     const ww = Math.min(w, c0 + R + 1) - wc0, wh = Math.min(h, r0 + R + 1) - wr0;
     const seen = new Int32Array(ww * wh).fill(-2);
-    const q = new Int32Array(ww * wh);
-    let qh = 0, qt = 0;
+    const cost = new Float32Array(ww * wh).fill(Infinity);
+    const heap = new Heap();
     const s0 = (r0 - wr0) * ww + (c0 - wc0);
-    seen[s0] = -1; q[qt++] = s0;
+    cost[s0] = 0; seen[s0] = -1; heap.push(0, s0);
+    const done = new Uint8Array(ww * wh);
     let found = -1, node = -1;
-    while (qh < qt) {
-      const p = q[qh++];
+    while (heap.size) {
+      const p = heap.pop();
+      if (done[p]) continue;
+      done[p] = 1;
       const lr = Math.floor(p / ww), lc = p % ww;
       const x = x0 + (lc + wc0 + 0.5) * px, y = y1 - (lr + wr0 + 0.5) * px;
       const n = nodeAt(x, y);
-      if (n >= 0 && nav[n] && (want < 0 || comp[n] === want)) {
+      if (n >= 0 && nav[n] && (want < 0 || comp[n] === want) && edges(n)) {
         const nc = nodeXY(n);
         if (segClear(x, y, nc.x, nc.y, true)) { found = p; node = n; break; }
       }
@@ -241,9 +308,12 @@ export function prepare(job) {
         if (!dr && !dc) continue;
         const rr = lr + dr, cc = lc + dc;
         if (rr < 0 || cc < 0 || rr >= wh || cc >= ww) continue;
-        const k = rr * ww + cc;
-        if (seen[k] !== -2 || land[(rr + wr0) * w + cc + wc0]) continue;
-        seen[k] = p; q[qt++] = k;
+        const k = rr * ww + cc, gi = (rr + wr0) * w + cc + wc0;
+        if (done[k] || land[gi]) continue;
+        const d = depth ? depth[gi] : 255;
+        const f = d === 255 || d >= need ? 1 : d === 0 ? 30 : 12;
+        const c2 = cost[p] + (dr && dc ? 1.414 : 1) * f;
+        if (c2 < cost[k]) { cost[k] = c2; seen[k] = p; heap.push(c2, k); }
       }
     }
     if (found < 0) return null;
@@ -254,12 +324,20 @@ export function prepare(job) {
     path.reverse();
     path[0] = { x: P.x, y: P.y };
     path.push(nodeXY(node));
-    // keep only the turns that are needed (line of sight over water)
+    // keep only the turns that are needed: a shortcut must stay off the land
+    // and must not cross shallower water than the path it replaces
+    const dAt = (p) => { const i = pix(p.x, p.y); return i < 0 || !depth || depth[i] === 255 ? 255 : depth[i]; };
+    const pd = path.map(dAt);
     const out = [path[0]];
     let i = 0;
     while (i < path.length - 1) {
       let j = path.length - 1;
-      while (j > i + 1 && !segClear(path[i].x, path[i].y, path[j].x, path[j].y, true)) j--;
+      for (; j > i + 1; j--) {
+        if (!segClear(path[i].x, path[i].y, path[j].x, path[j].y, true)) continue;
+        let m = 255;
+        for (let q = i; q <= j; q++) m = Math.min(m, pd[q]);
+        if (minDepth(path[i].x, path[i].y, path[j].x, path[j].y) >= Math.min(m, need)) break;
+      }
       out.push(path[j]);
       i = j;
     }
@@ -278,7 +356,7 @@ export function prepare(job) {
   let vPolar = 0;
   for (let a = 40; a <= 180; a += 5) vPolar = Math.max(vPolar, boatSpeed(a, Math.min(maxTws, settings.limits.maxWind), settings.boat));
   const vmax = Math.max(vPolar * 1.15, settings.limits.motor.on ? settings.limits.motor.speed : 0) + maxCur + 0.2;
-  return { job, proj, cell, nx, ny, nav, comp, main, boatPlain, portEnds, vmax, nodeXY, nodeAt, edges, segClear, connector, ends, inShoal, x0, y0, x1, y1 };
+  return { job, proj, cell, nx, ny, nav, comp, main, boatPlain, portEnds, vmax, minDepth, minDepthAway, need, exitR, nodeXY, nodeAt, edges, segClear, connector, ends, inShoal, x0, y0, x1, y1 };
 }
 
 /** Physics of one straight stretch. Writes into `o`; returns false if it cannot be sailed. */
@@ -303,7 +381,7 @@ export function legPhysics(G, ax, ay, bx, by, t, kPrev, o, forceMotor = false, h
   const twdR = (twd * Math.PI) / 180;
   const best = boatSpeed(110, tws, G.boatPlain);
   let motor = forceMotor || (lim.motor.on && best < lim.motor.below);
-  let V, hdg;
+  let V, hdg, upwindMotor = false;
   if (!motor) {
     hdg = beta;
     for (let it = 0; it < 3; it++) {
@@ -315,7 +393,10 @@ export function legPhysics(G, ax, ay, bx, by, t, kPrev, o, forceMotor = false, h
       hdg = beta + Math.asin(s);
     }
     if (!(V >= 0.4)) {
-      if (!forceMotor) { o.why = 'upwind'; return false; }
+      // dead upwind with no room to tack (a pass, a channel): motor, at a high cost so that
+      // tacking stays the choice wherever it is possible
+      if (!lim.motor.on) { o.why = 'upwind'; return false; }
+      motor = true; upwindMotor = true;
     }
   }
   if (motor) {
@@ -327,7 +408,7 @@ export function legPhysics(G, ax, ay, bx, by, t, kPrev, o, forceMotor = false, h
   const sog = V * Math.cos(hdg - beta) + cpar;
   if (sog < 0.3) { o.why = 'current'; return false; }
   const a = Math.abs(twa);
-  let f = 1;
+  let f = upwindMotor ? 2.5 : 1;
   if (!motor) {
     if (a < 55) f *= 1.12;
     if (tws > 20) f *= 1.08;
@@ -455,7 +536,8 @@ function routeStretch(G, P, Q, t0) {
     const r = search(G, ca.node, cb.node, exit.t);
     if (r.state < 0) {
       if (!connected(G, ca.node, cb.node)) return { ok: false, reason: 'land' };
-      return { ok: false, reason: r.why.limits >= r.why.horizon ? 'limits' : 'horizon' };
+      const reason = r.why.limits > 0 && r.why.limits >= r.why.horizon ? 'limits' : r.why.horizon > 0 ? 'horizon' : 'blocked';
+      return { ok: false, reason, expanded: r.expanded, why: r.why };
     }
     nodes = []; ks = []; times = [];
     for (let s = r.state; s !== -1; s = r.prev[s]) {
@@ -469,6 +551,7 @@ function routeStretch(G, P, Q, t0) {
   runEnd[pts.length - 1] = pts.length - 1;
   for (let m = pts.length - 2; m >= 0; m--) runEnd[m] = ks[m + 1] === ks[m] ? runEnd[m + 1] : m;
   const o = {};
+  const segD = pts.map((p, m) => (m < pts.length - 1 ? G.minDepthAway(p.x, p.y, pts[m + 1].x, pts[m + 1].y) : 255));
   const keep = [0];
   let i = 0;
   while (i < pts.length - 1) {
@@ -477,6 +560,9 @@ function routeStretch(G, P, Q, t0) {
     let j = i + 1;
     for (let c = end; c > i + 1; c--) {
       if (!G.segClear(pts[i].x, pts[i].y, pts[c].x, pts[c].y)) continue;
+      let was = 255;
+      for (let m = i; m < c; m++) was = Math.min(was, segD[m]);
+      if (G.minDepthAway(pts[i].x, pts[i].y, pts[c].x, pts[c].y) < Math.min(was, G.need)) continue;
       if (!legPhysics(G, pts[i].x, pts[i].y, pts[c].x, pts[c].y, times[i], -1, o) || o.k !== k) continue;
       j = c; break;
     }
@@ -495,8 +581,12 @@ function routeStretch(G, P, Q, t0) {
   // drop corners that are not needed: a straight line that can be sailed on one tack
   const nearEnds = (a, c) => Math.hypot(a.x - G.ends[0].x, a.y - G.ends[0].y) < 2 || Math.hypot(c.x - G.ends[G.ends.length - 1].x, c.y - G.ends[G.ends.length - 1].y) < 2;
   // can a straight line from a to c replace the corners in between?
-  const direct = (a, c, legs) => {
+  const direct = (a, c, legs, via) => {
     if (!G.segClear(a.x, a.y, c.x, c.y, nearEnds(a, c))) return false;
+    // never trade the old path for shallower water
+    let was = 255;
+    for (let q = 0; q < via.length - 1; q++) was = Math.min(was, G.minDepthAway(via[q].x, via[q].y, via[q + 1].x, via[q + 1].y));
+    if (G.minDepthAway(a.x, a.y, c.x, c.y) < Math.min(was, G.need)) return false;
     if (!legPhysics(G, a.x, a.y, c.x, c.y, exit.t, -1, o)) return false;
     return legs.includes(o.k);
   };
@@ -508,13 +598,13 @@ function routeStretch(G, P, Q, t0) {
       const a = clean[m - 1], b = clean[m], c = clean[m + 1];
       const k1 = kOf(a, b), k2 = kOf(b, c);
       const short = Math.min(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - b.x, c.y - b.y)) < 0.8;
-      if ((k1 === k2 || short) && direct(a, c, [k1, k2])) { clean.splice(m, 1); changed = true; }
+      if ((k1 === k2 || short) && direct(a, c, [k1, k2], [a, b, c])) { clean.splice(m, 1); changed = true; }
     }
     // two quick tacks in a row: try to sail straight through
     for (let m = 1; m < clean.length - 2 && !changed; m++) {
       const a = clean[m - 1], b = clean[m], c = clean[m + 1], d = clean[m + 2];
       if (Math.hypot(c.x - b.x, c.y - b.y) > 0.8) continue;
-      if (direct(a, d, [kOf(a, b), kOf(c, d)])) { clean.splice(m, 2); changed = true; }
+      if (direct(a, d, [kOf(a, b), kOf(c, d)], [a, b, c, d])) { clean.splice(m, 2); changed = true; }
     }
   }
   const len = (path) => path.reduce((s, p, i) => (i ? s + Math.hypot(p.x - path[i - 1].x, p.y - path[i - 1].y) : 0), 0);
@@ -553,11 +643,14 @@ function simulate(G, poly, t0, harbour) {
       }
       t += o.pen * 3600e3;
       const ll = G.proj.toLL(ax, ay);
+      const e0 = G.ends[0], e1 = G.ends[G.ends.length - 1];
+      const zone = Math.hypot(ax - e0.x, ay - e0.y) < G.exitR || dist < harbour[0] ? 'start'
+        : Math.hypot(bx - e1.x, by - e1.y) < G.exitR || dist + L / nStep > total - harbour[1] ? 'end' : '';
       samples.push({
         t, lat: ll.lat, lon: ll.lon, x: ax, y: ay, dist,
         hdg: o.hdg, cog: o.cog, sog: o.sog, stw: o.V, tws: o.tws, twd: o.twd, gust: o.gust,
         twa: o.twa, k: o.k, motor: o.motor, wave: o.wave, cur: o.cur, curDir: o.curDir,
-        noGenn: o.noGenn, approx, leg: i,
+        noGenn: o.noGenn, approx, leg: i, depth: G.minDepth(ax, ay, bx, by), zone,
       });
       t += o.dt * 3600e3;
       dist += L / nStep;
@@ -577,7 +670,7 @@ export function route(G, dep) {
   const polys = [], allSamples = [], viaIdx = [];
   for (let i = 0; i < pts.length - 1; i++) {
     const r = routeStretch(G, pts[i], pts[i + 1], t);
-    if (!r.ok) return { ok: false, reason: r.reason, stretch: i };
+    if (!r.ok) return { ok: false, reason: r.reason, stretch: i, expanded: r.expanded, why: r.why };
     const first = i === 0, lastStretch = i === pts.length - 2;
     const harbour = [first && G.job.points[0].port ? r.harbour[0] : 0, lastStretch && G.job.points[pts.length - 1].port ? r.harbour[1] : 0];
     const sim = simulate(G, r.poly, t, harbour);
