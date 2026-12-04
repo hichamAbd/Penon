@@ -60,7 +60,8 @@ export function buildPlan(r, settings) {
     if (m && S[j].t - S[i].t < 8 * 60e3 && n > 0 && n < runs.length - 1 && !motor[runs[n - 1][0]] && !motor[runs[n + 1][0]]) for (let q = i; q < j; q++) motor[q] = false;
   }
   motor[S.length - 1] = motor[S.length - 2] ?? motor[S.length - 1];
-  const plans = S.map((s, i) => sailPlan(s.twa, s.tws, s.gust, boat, motor[i]));
+  const plainBoat = { ...boat, gennaker: false };
+  const plans = S.map((s, i) => sailPlan(s.twa, s.tws, s.gust, s.noGenn ? plainBoat : boat, motor[i]));
   const kps = [];
 
   // sail plan that the crew actually follows: no back and forth for short gusts
@@ -73,6 +74,8 @@ export function buildPlan(r, settings) {
     const pl = plans[i];
     if (!sameSails(pl, cur)) {
       if (pl.motor !== cur.motor) { cur = pl; changed.add(i); }
+      // nearing the harbour: the gennaker comes down now, not after a while
+      else if (cur.gennaker && !pl.gennaker && S[i].noGenn) { cur = pl; changed.add(i); }
       else {
         let j = i;
         while (j < S.length - 1 && sameSails(plans[j], pl)) j++;
@@ -96,7 +99,11 @@ export function buildPlan(r, settings) {
     let type = null;
     if (viaSet.has(i)) { type = 'via'; parts.push('point de passage'); }
     if (motor[i - 1] && !motor[i]) { type = type || 'voiles'; parts.push('envoyer les voiles, couper le moteur'); }
-    else if (!motor[i - 1] && motor[i]) { type = type || 'moteur'; parts.push('affaler, moteur en route'); }
+    else if (!motor[i - 1] && motor[i]) {
+      type = type || 'moteur';
+      const arriving = r.toPort && total - s.dist < 3;
+      parts.push(arriving ? 'approche du port au moteur, affaler les voiles' : 'affaler, moteur en route');
+    }
     else if (!motor[i] && p.k !== s.k && p.k !== 2 && s.k !== 2) {
       const gybe = Math.abs(s.twa) >= 90;
       type = type || (gybe ? 'empannage' : 'virement');
@@ -128,7 +135,7 @@ export function buildPlan(r, settings) {
   for (const [type, title, i, extra] of events) addAt(type, title, i, extra);
   const last = S.length - 1;
   const endMotor = motor[Math.max(0, last - 1)];
-  kps.push({ type: 'arrivee', title: endMotor && !motor[0] ? 'Arrivée au moteur' : 'Arrivée', idx: last, dist: S[last].dist, ...details(S[Math.max(0, last - 1)], boat, eff[Math.max(0, last - 1)], S[last].t), lat: S[last].lat, lon: S[last].lon });
+  kps.push({ type: 'arrivee', title: endMotor ? 'Arrivée au moteur' : 'Arrivée', idx: last, dist: S[last].dist, ...details(S[Math.max(0, last - 1)], boat, eff[Math.max(0, last - 1)], S[last].t), lat: S[last].lat, lon: S[last].lon });
 
 
   // a point every full hour, unless a manoeuvre is close by

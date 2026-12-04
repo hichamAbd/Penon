@@ -323,7 +323,9 @@ async function computeRoute(opts = {}) {
   state.pick = null;
   $('map-hint').hidden = true;
   compareRunner.stop();
-  const points = [state.A, ...state.vias, state.B];
+  // a departure or arrival within 0.8 mile of a harbour of the list counts as a harbour
+  const nearPort = (p) => geo.ports.some((q) => distNm(p, q) < 0.8);
+  const points = [{ ...state.A, port: nearPort(state.A) }, ...state.vias, { ...state.B, port: nearPort(state.B) }];
   const pb = planBox(points);
   try {
     if (!weatherCovers(state.weather, pb.ll, state.dep)) {
@@ -786,7 +788,8 @@ function openSettings() {
       <span class="help">La bande bleue sur la carte montre cette marge. Elle est levée près du départ et de l’arrivée.</span></div>
 
     <h3 class="section-title">Moteur</h3>
-    <div class="field"><label class="switch" for="mot">Passer au moteur quand le vent tombe <input type="checkbox" id="mot" ${S.limits.motor.on ? 'checked' : ''}></label></div>
+    <div class="field"><label class="switch" for="mot">Utiliser le moteur <input type="checkbox" id="mot" ${S.limits.motor.on ? 'checked' : ''}></label>
+      <span class="help">Pour sortir du port et y entrer (le premier et le dernier mille), et quand le vent tombe. Près des ports, Penon ne propose jamais le gennaker.</span></div>
     <div class="field"><label for="motb">Si le bateau avance à moins de <output id="motb-o">${S.limits.motor.below} nœuds</output></label>
       <input type="range" id="motb" min="1.5" max="5" step="0.5" value="${S.limits.motor.below}"></div>
     <div class="field"><label for="mots">Vitesse au moteur <output id="mots-o">${S.limits.motor.speed} nœuds</output></label>

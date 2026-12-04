@@ -1,6 +1,6 @@
 // Offline support: the app and its data are cached on install;
 // OpenSeaMap tiles are kept once seen. Weather is never cached here (plans keep their own copy).
-const VERSION = 'penon-v3';
+const VERSION = 'penon-v4';
 const TILES = 'penon-tiles';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',

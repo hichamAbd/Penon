@@ -9,6 +9,7 @@ self.onmessage = (e) => {
       const G = prepare(job);
       const r = route(G, job.dep);
       if (!r.ok) { self.postMessage({ id, ok: false, reason: r.reason }); return; }
+      r.toPort = !!job.points[job.points.length - 1].port;
       const plan = buildPlan(r, job.settings);
       const track = r.samples.map((s) => ({
         t: s.t, lat: s.lat, lon: s.lon, dist: s.dist, k: s.k, motor: s.motor, hdg: s.hdg, cog: s.cog,

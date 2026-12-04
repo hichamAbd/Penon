@@ -5,6 +5,8 @@ import { sampleWeather, windFrom } from './weather.js';
 import { boatSpeed, MIN_TWA } from './polar.js';
 
 const DATA_BOX = { lon0: -7.0, lat0: 40.6, lon1: 11.0, lat1: 51.8 };
+// Near a harbour: under engine within this distance, no gennaker within the next one (miles).
+export const PORT_MOTOR_NM = 1, PORT_NO_GENNAKER_NM = 2;
 const TACK_H = 3 / 60, GYBE_H = 4 / 60, GYBE_GENNAKER_H = 6 / 60, MOTOR_SWITCH_H = 3 / 60;
 
 // 32 headings: every primitive step with |dx|,|dy| <= 3
@@ -265,6 +267,9 @@ export function prepare(job) {
   };
 
   const boatPlain = { ...settings.boat, gennaker: false };
+  // departure and arrival harbours (not via points, not a spot in open water)
+  const last = job.points.length - 1;
+  const portEnds = job.points.map((p, i) => ((i === 0 || i === last) && p.port ? proj.toXY(p.lat, p.lon) : null)).filter(Boolean);
   // fastest possible speed over ground, for the A* estimate
   const W = job.weather;
   let maxTws = 0, maxCur = 0;
@@ -273,14 +278,20 @@ export function prepare(job) {
   let vPolar = 0;
   for (let a = 40; a <= 180; a += 5) vPolar = Math.max(vPolar, boatSpeed(a, Math.min(maxTws, settings.limits.maxWind), settings.boat));
   const vmax = Math.max(vPolar * 1.15, settings.limits.motor.on ? settings.limits.motor.speed : 0) + maxCur + 0.2;
-  return { job, proj, cell, nx, ny, nav, comp, main, boatPlain, vmax, nodeXY, nodeAt, edges, segClear, connector, ends, inShoal, x0, y0, x1, y1 };
+  return { job, proj, cell, nx, ny, nav, comp, main, boatPlain, portEnds, vmax, nodeXY, nodeAt, edges, segClear, connector, ends, inShoal, x0, y0, x1, y1 };
 }
 
 /** Physics of one straight stretch. Writes into `o`; returns false if it cannot be sailed. */
-export function legPhysics(G, ax, ay, bx, by, t, kPrev, o, forceMotor = false) {
+export function legPhysics(G, ax, ay, bx, by, t, kPrev, o, forceMotor = false, harbour = false) {
   const { job, proj } = G;
-  const S = job.settings, boat = S.boat, lim = S.limits;
+  const S = job.settings, lim = S.limits;
   const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy);
+  // close to the departure or arrival harbour: engine, and never the gennaker
+  let dPort = Infinity;
+  for (const e of G.portEnds) dPort = Math.min(dPort, Math.hypot((ax + bx) / 2 - e.x, (ay + by) / 2 - e.y));
+  if ((harbour || dPort < PORT_MOTOR_NM) && lim.motor.on) forceMotor = true;
+  const noGenn = harbour || dPort < PORT_NO_GENNAKER_NM;
+  const boat = noGenn ? G.boatPlain : S.boat;
   const beta = Math.atan2(dx, dy);
   const ll = proj.toLL((ax + bx) / 2, (ay + by) / 2);
   const wx = sampleWeather(job.weather, ll.lat, ll.lon, t, o.wx || (o.wx = {}));
@@ -332,6 +343,7 @@ export function legPhysics(G, ax, ay, bx, by, t, kPrev, o, forceMotor = false) {
   o.pen = pen; o.k = k; o.motor = motor; o.V = V; o.sog = sog;
   o.hdg = ((hdg * 180) / Math.PI + 360) % 360;
   o.cog = ((beta * 180) / Math.PI + 360) % 360;
+  o.noGenn = noGenn;
   o.twa = twa; o.tws = tws; o.twd = twd; o.gust = wx.gust; o.wave = wx.wave;
   o.cur = Math.hypot(wx.cu, wx.cv);
   o.curDir = ((Math.atan2(wx.cu, wx.cv) * 180) / Math.PI + 360) % 360;
@@ -505,25 +517,29 @@ function routeStretch(G, P, Q, t0) {
       if (direct(a, d, [kOf(a, b), kOf(c, d)])) { clean.splice(m, 2); changed = true; }
     }
   }
-  return { ok: true, poly: clean, approach: [0, 0] };
+  const len = (path) => path.reduce((s, p, i) => (i ? s + Math.hypot(p.x - path[i - 1].x, p.y - path[i - 1].y) : 0), 0);
+  return { ok: true, poly: clean, harbour: [len(ca.path), len(cb.path)] };
 }
 
 /** Follows a polyline in small steps and records the conditions. */
-function simulate(G, poly, t0, approachEnds) {
+function simulate(G, poly, t0, harbour) {
   const samples = [];
   const o = {};
   let t = t0, k = -1, dist = 0;
   const motorOk = G.job.settings.limits.motor.on;
+  let total = 0;
+  for (let i = 0; i < poly.length - 1; i++) total += Math.hypot(poly[i + 1].x - poly[i].x, poly[i + 1].y - poly[i].y);
   for (let i = 0; i < poly.length - 1; i++) {
     const a = poly[i], b = poly[i + 1];
     const L = Math.hypot(b.x - a.x, b.y - a.y);
     const nStep = Math.max(1, Math.ceil(L / 0.6));
-    const inApproach = i < approachEnds[0] || i >= poly.length - 1 - approachEnds[1];
     for (let s = 0; s < nStep; s++) {
       const fa = s / nStep, fb = (s + 1) / nStep;
       const ax = a.x + (b.x - a.x) * fa, ay = a.y + (b.y - a.y) * fa;
       const bx = a.x + (b.x - a.x) * fb, by = a.y + (b.y - a.y) * fb;
-      let ok = legPhysics(G, ax, ay, bx, by, t, k, o);
+      // the channel out of the harbour, or into it
+      const inHarbour = dist < harbour[0] || dist + L / nStep > total - harbour[1];
+      let ok = legPhysics(G, ax, ay, bx, by, t, k, o, false, inHarbour);
       let approx = false;
       if (!ok) {
         if (o.why === 'horizon') return { ok: false, reason: 'horizon' };
@@ -541,7 +557,7 @@ function simulate(G, poly, t0, approachEnds) {
         t, lat: ll.lat, lon: ll.lon, x: ax, y: ay, dist,
         hdg: o.hdg, cog: o.cog, sog: o.sog, stw: o.V, tws: o.tws, twd: o.twd, gust: o.gust,
         twa: o.twa, k: o.k, motor: o.motor, wave: o.wave, cur: o.cur, curDir: o.curDir,
-        approach: inApproach, approx, leg: i,
+        noGenn: o.noGenn, approx, leg: i,
       });
       t += o.dt * 3600e3;
       dist += L / nStep;
@@ -562,7 +578,9 @@ export function route(G, dep) {
   for (let i = 0; i < pts.length - 1; i++) {
     const r = routeStretch(G, pts[i], pts[i + 1], t);
     if (!r.ok) return { ok: false, reason: r.reason, stretch: i };
-    const sim = simulate(G, r.poly, t, r.approach);
+    const first = i === 0, lastStretch = i === pts.length - 2;
+    const harbour = [first && G.job.points[0].port ? r.harbour[0] : 0, lastStretch && G.job.points[pts.length - 1].port ? r.harbour[1] : 0];
+    const sim = simulate(G, r.poly, t, harbour);
     if (!sim.ok) return { ok: false, reason: sim.reason, stretch: i };
     const s = sim.samples;
     const offset = allSamples.length ? allSamples[allSamples.length - 1].dist : 0;

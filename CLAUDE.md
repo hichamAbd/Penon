@@ -13,6 +13,7 @@ Decisions:
 - Area: all French coasts (Channel, Atlantic, Mediterranean, Corsica) plus Channel Islands.
 - Boat: cruising monohull 11–13 m. Sails: mainsail with 2 or 3 reefs, furling genoa, gennaker (all user settings).
 - Routing: automatic (weather routing, avoids land, tacks) and editable: drag a manoeuvre marker to make the route pass there (becomes a via point, undo toast).
+- Harbours (asked by his sailing friend): when the departure/arrival is within 0.8 mile of a listed port, the boat is under engine for the first/last mile and through the exit/approach channel (if the engine setting is on), and the gennaker is never used within 2 miles of those ports (`PORT_MOTOR_NM`, `PORT_NO_GENNAKER_NM` in `js/router.js`; the gennaker comes down as soon as that zone starts, see `js/plan.js`).
 - Priority: comfort and safety: avoids close-hauled and strong wind, user limits (max mean wind, max waves, min distance to coast), engine when the wind drops.
 - Departure: he picks date/time; the app compares departures every 3 h over 3 days and suggests a better slot.
 - Data sources (he accepted these outside servers): Open-Meteo forecast + marine API (no key; Windy's API costs 990 €/yr so it is only a "Voir sur Windy" link), OpenSeaMap seamark tiles. Nothing else leaves the phone.
