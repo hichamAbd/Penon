@@ -5,10 +5,10 @@ Depth is referred to the Lowest Astronomical Tide (LAT, close to the French char
 Each tile covers 0.25° x 0.25° with 240 x 240 cells (1/16 arc minute, about 115 m).
 One byte per cell, row 0 at the north:
   0 = dries or land, 1..200 = depth 0.1..20.0 m, 201 = deeper than 20 m, 255 = no data.
-The value kept for a cell is the shallowest of it and its 8 neighbours (safety margin).
+Values are the cell means; the app widens shallow areas by about one cell when routing.
 Files are zlib-compressed (decompress with DecompressionStream('deflate')).
 """
-import io, json, math, os, sys, time, zlib
+import glob, io, json, math, os, sys, time, zlib
 import numpy as np
 import requests
 import tifffile
@@ -19,6 +19,8 @@ RES = 1 / 960  # 1/16 arc minute
 N = 240        # cells per 0.25 degree
 BBOX = (-6.75, 41.0, 10.75, 51.75)
 os.makedirs(OUT, exist_ok=True)
+for f in glob.glob(os.path.join(OUT, '*.bin')):
+    os.remove(f)
 log = open(os.path.join(OUT, 'build-log.txt'), 'w')
 def say(*a):
     s = ' '.join(str(x) for x in a)
@@ -109,14 +111,8 @@ for n, (lat0, lon0) in enumerate(chunks):
             mid = ok & (d > 0) & (d < 20)
             enc[mid] = np.clip(np.round(d[mid] * 10), 1, 200).astype(np.uint8)
             enc[ok & (d >= 20)] = 201
-            # shallowest of each cell and its neighbours (no data counts as deep here)
-            work = np.where(enc == 255, 201, enc).astype(np.uint8)
-            pad = np.pad(work, 1, mode='edge')
-            m = work.copy()
-            for di in (0, 1, 2):
-                for dj in (0, 1, 2):
-                    m = np.minimum(m, pad[di:di + N, dj:dj + N])
-            m[(enc == 255) & (m == 201)] = 255
+            # raw cell depths: the app widens shallow areas itself for routing
+            m = enc
             if (m < 201).any():
                 key = f'{int(round(tlat1 * 4)) - 1}_{int(round(tlon0 * 4))}'
                 with open(os.path.join(OUT, key + '.bin'), 'wb') as f:
@@ -126,7 +122,7 @@ for n, (lat0, lon0) in enumerate(chunks):
 
 json.dump({
     'source': 'EMODnet Bathymetry DTM (' + cov + ')', 'datum': 'LAT', 'tile': 0.25, 'n': N,
-    'encoding': '0 dries, 1..200 = 0.1..20.0 m, 201 deeper, 255 no data; 3x3 minimum; zlib',
+    'encoding': '0 dries, 1..200 = 0.1..20.0 m, 201 deeper, 255 no data; cell mean; zlib',
     'built': time.strftime('%Y-%m-%d'), 'chunks': covered, 'tiles': sorted(tiles),
 }, open(os.path.join(OUT, 'index.json'), 'w'), separators=(',', ':'))
 say('tiles written', len(tiles), 'chunks covered', len(covered), 'of', len(chunks))
