@@ -1,0 +1,25 @@
+name: Build depth data
+on:
+  workflow_dispatch:
+  push:
+    branches: [gh-pages]
+    paths: ['tools/build_depth.py', '.github/workflows/depth.yml']
+permissions:
+  contents: write
+concurrency: depth
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet numpy requests tifffile imagecodecs
+      - run: python3 tools/build_depth.py data/depth
+      - name: Save the tiles
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898+github-actions[bot]@users.noreply.github.com"
+          git add data/depth
+          git diff --cached --quiet || git commit -m "Depth data from EMODnet Bathymetry"
+          git pull --rebase origin gh-pages
+          git push origin HEAD:gh-pages
