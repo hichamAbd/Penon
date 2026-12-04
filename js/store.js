@@ -6,6 +6,7 @@ export const DEFAULTS = {
   boat: { length: 12, reefs: 3, gennaker: true },
   limits: { maxWind: 25, maxWave: 2.5, coastNm: 0.5, motor: { on: true, below: 3, speed: 6 } },
   declination: { auto: true, value: 0 },
+  weatherModel: 'best_match',
 };
 
 export function loadSettings() {
@@ -16,6 +17,7 @@ export function loadSettings() {
       boat: { ...DEFAULTS.boat, ...s.boat },
       limits: { ...DEFAULTS.limits, ...s.limits, motor: { ...DEFAULTS.limits.motor, ...(s.limits?.motor || {}) } },
       declination: { ...DEFAULTS.declination, ...s.declination },
+      weatherModel: s.weatherModel || DEFAULTS.weatherModel,
     };
   } catch {
     return structuredClone(DEFAULTS);

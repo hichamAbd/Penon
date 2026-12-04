@@ -1,7 +1,7 @@
 import { loadGeo, makeProj, rasterLand, distNm, bearing } from './geo.js';
 import { chartLayer } from './chart.js';
 import { planBox } from './router.js';
-import { weatherGrid, fetchWeather } from './weather.js';
+import { weatherGrid, fetchWeather, MODELS, modelInfo } from './weather.js';
 import { loadSettings, saveSettings, plans, session, DEFAULTS } from './store.js';
 import { SHOALS } from './zones.js';
 import { declination } from './magvar.js';
@@ -188,9 +188,14 @@ function renderPlan() {
       ${rowFor('B')}
       <label class="row" for="dep-input">
         <span class="label">Heure</span>
-        <input id="dep-input" type="datetime-local" value="${isoLocal(state.dep)}" min="${isoLocal(Date.now() - 3600e3)}" max="${isoLocal(Date.now() + 4.5 * 86400e3)}">
+        <input id="dep-input" type="datetime-local" value="${isoLocal(state.dep)}" min="${isoLocal(Date.now() - 3600e3)}" max="${isoLocal(Date.now() + Math.min(4.5, modelInfo(state.settings.weatherModel).days - 0.25) * 86400e3)}">
         <span></span>
       </label>
+      <button class="row" type="button" id="model-row">
+        <span class="label">Météo</span>
+        <span>${esc(modelInfo(state.settings.weatherModel).name)} <span class="small muted">${esc(modelInfo(state.settings.weatherModel).by)}</span></span>
+        <span class="chev" aria-hidden="true">›</span>
+      </button>
     </div>
     ${state.vias.length ? `<p class="small muted">${state.vias.length === 1 ? '1 point de passage ajouté' : `${state.vias.length} points de passage ajoutés`}. <button class="text-btn" type="button" id="clear-vias">Les retirer</button></p>` : ''}
     ${state.error ? `<p class="error">${esc(state.error)}</p>` : ''}
@@ -203,6 +208,7 @@ function renderPlan() {
     if (!Number.isNaN(t)) state.dep = t;
   };
   $('go').onclick = () => { state.editing = false; computeRoute(); };
+  $('model-row').onclick = chooseModel;
   if ($('back-result')) $('back-result').onclick = () => { state.editing = false; render(); };
   if ($('clear-vias')) $('clear-vias').onclick = () => { state.vias = []; render(); };
   setSheet(false);
@@ -297,6 +303,7 @@ function setPoint(which, p, name) {
 /* ---------- route ---------- */
 function weatherCovers(W, ll, dep) {
   if (!W) return false;
+  if ((W.model || 'best_match') !== state.settings.weatherModel) return false;
   if (Date.now() - W.fetchedAt > 3 * 3600e3) return false;
   const lat1 = W.lat0 + W.dlat * (W.ny - 1), lon1 = W.lon0 + W.dlon * (W.nx - 1);
   const inside = ll.lat0 >= W.lat0 - 1e-6 && ll.lon0 >= W.lon0 - 1e-6 && ll.lat1 <= lat1 + 1e-6 && ll.lon1 <= lon1 + 1e-6;
@@ -321,12 +328,13 @@ async function computeRoute(opts = {}) {
   try {
     if (!weatherCovers(state.weather, pb.ll, state.dep)) {
       setBusy('Chargement du vent et de la mer…');
-      state.weather = await fetchWeather(weatherGrid(pb.ll), 7);
+      setBusy(`Chargement du vent (${modelInfo(state.settings.weatherModel).name}) et de la mer…`);
+      state.weather = await fetchWeather(weatherGrid(pb.ll), 7, state.settings.weatherModel);
       state.compare = [];
     }
     const T = state.weather.times;
     if (state.dep > T[T.length - 1] - 6 * 3600e3) {
-      throw new Error(`La prévision ne va pas si loin. Choisis un départ avant ${fmtDay(T[T.length - 1] - 6 * 3600e3)}.`);
+      throw new Error(`Le modèle ${modelInfo(state.weather.model).name} ne prévoit pas si loin. Choisis un départ avant ${fmtDay(T[T.length - 1] - 6 * 3600e3)} à ${fmtTime(T[T.length - 1] - 6 * 3600e3)}, ou un autre modèle.`);
     }
     setBusy('Calcul de la route…');
     await new Promise((r) => setTimeout(r, 30));
@@ -362,6 +370,7 @@ async function computeRoute(opts = {}) {
   } catch (e) {
     state.busy = false;
     state.error = e.message || String(e);
+    state.editing = true; // show the message in the planning form; the previous route stays one tap away
     render();
   }
 }
@@ -488,6 +497,7 @@ function renderResult() {
       <div class="inst"><span class="inst-label">Arrivée</span><span class="inst-val">${fmtTime(r.arr)}</span></div>
     </div>
     <p class="facts">${esc(facts.join(', '))}.</p>
+    <p class="facts">Modèle météo : ${esc(modelInfo(state.weather?.model).name)}, ${esc(modelInfo(state.weather?.model).by)}. <button class="text-btn" type="button" id="b-model">Changer de modèle</button></p>
     ${state.stale ? '<p class="notice">Tes réglages ont changé depuis ce calcul. <button class="text-btn" type="button" id="recalc">Recalculer</button></p>' : ''}
     <div class="btn-row">
       <button class="btn btn-primary wide" type="button" id="b-nav">Suivre en mer</button>
@@ -500,12 +510,13 @@ function renderResult() {
     <ol class="kps" id="kps">${r.kps.map(kpRow).join('')}</ol>
     <h3 class="section-title">Autres départs sur 3 jours</h3>
     <div class="windows" id="windows"></div>
-    <p class="notice">Penon aide à préparer la navigation. Il ne connaît pas tous les rochers et hauts-fonds : vérifie la route sur une carte marine à jour avant de partir.${c ? ` Météo du ${esc(fmtDay(c))} à ${fmtTime(c)}.` : ''}</p>
+    <p class="notice">Penon aide à préparer la navigation. Il ne connaît pas tous les rochers et hauts-fonds : vérifie la route sur une carte marine à jour avant de partir.${c ? ` Prévision ${esc(modelInfo(state.weather.model).name)} chargée le ${esc(fmtDay(c))} à ${fmtTime(c)} ; vagues et courants : modèles par défaut d’Open-Meteo.` : ''}</p>
   `;
   $('b-nav').onclick = startNav;
   $('b-save').onclick = savePlan;
   $('b-gpx').onclick = exportGPX;
   $('b-edit').onclick = () => { state.editing = true; render(); setSheet(true); };
+  $('b-model').onclick = chooseModel;
   if ($('recalc')) $('recalc').onclick = () => computeRoute({ noFit: true });
   body.querySelectorAll('.kp-head').forEach((b) => (b.onclick = () => selectKp(+b.dataset.n, true)));
   bindKpDetail();
@@ -812,6 +823,26 @@ function openSettings() {
   on('dauto', 'change', (e) => { S.declination.auto = e.target.checked; $('dman').hidden = e.target.checked; changed(); });
   on('dval', 'change', (e) => { const v = parseFloat(String(e.target.value).replace(',', '.')); if (!Number.isNaN(v)) { S.declination.value = Math.max(-10, Math.min(10, v)); changed(); } });
   on('reset', 'click', () => { state.settings = structuredClone(DEFAULTS); saveSettings(state.settings); if (state.result) state.stale = true; chart.redraw(); openSettings(); toast('Réglages de départ rétablis.'); });
+}
+
+/** Lets him pick the wind model; recalculates the route if there is one. */
+function chooseModel() {
+  const cur = state.settings.weatherModel;
+  openPanel('Modèle météo', `
+    <p class="muted small" style="margin-top:14px">Le modèle choisi sert au vent et aux rafales. Changer de modèle permet de comparer les prévisions : si elles divergent beaucoup, la météo est incertaine.</p>
+    <ul class="list models">${MODELS.map((m) => `<li><button type="button" data-model="${m.id}" aria-pressed="${m.id === cur}">
+      <span><span class="model-name">${esc(m.name)}</span> <span class="small muted">${esc(m.by)}</span><span class="model-detail">${esc(m.detail)}</span></span>
+      <span class="meta">${m.id === cur ? '<span class="tick" aria-hidden="true">✓</span>' : `${m.days} jours`}</span>
+    </button></li>`).join('')}</ul>`);
+  document.querySelectorAll('[data-model]').forEach((b) => (b.onclick = () => {
+    const id = b.dataset.model;
+    closePanel();
+    if (id === state.settings.weatherModel) return;
+    state.settings.weatherModel = id;
+    saveSettings(state.settings);
+    if (state.result || state.error) computeRoute({ noFit: true });
+    else render();
+  }));
 }
 
 /** Table of the wind strengths at which Penon takes each reef. */

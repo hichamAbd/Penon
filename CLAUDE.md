@@ -16,6 +16,7 @@ Decisions:
 - Priority: comfort and safety: avoids close-hauled and strong wind, user limits (max mean wind, max waves, min distance to coast), engine when the wind drops.
 - Departure: he picks date/time; the app compares departures every 3 h over 3 days and suggests a better slot.
 - Data sources (he accepted these outside servers): Open-Meteo forecast + marine API (no key; Windy's API costs 990 €/yr so it is only a "Voir sur Windy" link), OpenSeaMap seamark tiles. Nothing else leaves the phone.
+- Wind model: chosen by him (`settings.weatherModel`, list `MODELS` in `js/weather.js`: Automatique/best_match, Météo-France seamless, AROME HD, ECMWF IFS, ICON, GFS, UKMO; ids checked in Open-Meteo's ForecastapiController.swift). Shown on the result with a "Changer de modèle" link and as a row in the planning form. Hours a model does not cover (nulls) are dropped. Waves/currents stay on Open-Meteo's default marine models.
 - Tidal currents: included (Open-Meteo SMOC, 8 km grid) + alerts at known tidal passages (`js/zones.js`).
 - A/B: tap on the map, built-in port list (offline), or GPS position. No online geocoding.
 - At sea: plan, chart and forecast work offline; "Suivre en mer" mode with GPS, next manoeuvre, compass heading, cross-track error, wake lock.

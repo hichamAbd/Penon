@@ -277,6 +277,11 @@ a.btn { text-decoration: none; }
   min-height: 52px; padding: 10px 0; border: 0; border-bottom: 1px solid var(--rule); background: none; text-align: left;
 }
 .list .meta { color: var(--ink-2); font-size: 13px; text-align: right; flex: none; }
+.models button { align-items: center; }
+.model-name { font-weight: 500; }
+.model-detail { display: block; color: var(--ink-2); font-size: 14px; margin-top: 2px; }
+.models [aria-pressed="true"] .model-name { color: var(--route); }
+.tick { color: var(--route); font-size: 20px; font-weight: 600; }
 .plan-item { display: grid; grid-template-columns: 1fr auto; align-items: center; border-bottom: 1px solid var(--rule); }
 .plan-item > button:first-child { border: 0; background: none; text-align: left; padding: 12px 0; min-height: 60px; }
 .plan-item .del { color: var(--ink-2); }

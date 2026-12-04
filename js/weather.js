@@ -5,6 +5,25 @@ const FORECAST = 'https://api.open-meteo.com/v1/forecast';
 const MARINE = 'https://marine-api.open-meteo.com/v1/marine';
 const KMH_TO_KN = 1 / 1.852;
 
+/** Wind models offered (Open-Meteo `models` values). `days`: how far ahead they go in Penon. */
+export const MODELS = [
+  { id: 'best_match', name: 'Automatique', by: 'Open-Meteo', days: 7,
+    detail: 'Le plus précis à chaque heure : en France, AROME HD puis ARPEGE de Météo-France, complétés au-delà par un modèle plus large.' },
+  { id: 'meteofrance_seamless', name: 'AROME et ARPEGE', by: 'Météo-France', days: 4,
+    detail: 'AROME, très fin, les 2 premiers jours, puis ARPEGE jusqu’à 4 jours.' },
+  { id: 'meteofrance_arome_france_hd', name: 'AROME HD', by: 'Météo-France', days: 2,
+    detail: 'Le plus fin (1,5 km), mais seulement 2 jours de prévision.' },
+  { id: 'ecmwf_ifs', name: 'ECMWF IFS', by: 'Centre européen (CEPMMT)', days: 7,
+    detail: 'Maille de 9 km, prévision longue.' },
+  { id: 'icon_seamless', name: 'ICON', by: 'Service météo allemand (DWD)', days: 7,
+    detail: 'Combine les versions Allemagne, Europe et monde du modèle.' },
+  { id: 'gfs_seamless', name: 'GFS', by: 'NOAA (États-Unis)', days: 7,
+    detail: 'Modèle américain, maille plus large.' },
+  { id: 'ukmo_seamless', name: 'UKMO', by: 'Met Office (Royaume-Uni)', days: 7,
+    detail: 'Service météo britannique, intéressant en Manche.' },
+];
+export const modelInfo = (id) => MODELS.find((m) => m.id === id) || MODELS[0];
+
 /** Picks a regular grid of forecast points covering a lat/lon box. */
 export function weatherGrid(box) {
   const lonSpan = Math.max(0.05, box.lon1 - box.lon0), latSpan = Math.max(0.05, box.lat1 - box.lat0);
@@ -37,29 +56,44 @@ async function getJSON(url) {
 }
 
 /** Downloads wind, gusts, waves and currents for the grid. */
-export async function fetchWeather(grid, days = 6) {
+export async function fetchWeather(grid, days = 6, model = 'best_match') {
   const loc = `latitude=${grid.lats.join(',')}&longitude=${grid.lons.join(',')}`;
   const common = `&timeformat=unixtime&timezone=GMT&forecast_days=${days}`;
   const [wind, marine] = await Promise.all([
-    getJSON(`${FORECAST}?${loc}&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=kn${common}`),
+    getJSON(`${FORECAST}?${loc}&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=kn&models=${encodeURIComponent(model)}${common}`),
     getJSON(`${MARINE}?${loc}&hourly=wave_height,ocean_current_velocity,ocean_current_direction${common}`).catch(() => null),
   ]);
   const n = grid.nx * grid.ny;
   if (wind.length !== n) throw new Error('Réponse météo incomplète. Réessaie dans un instant.');
-  const times = Float64Array.from(wind[0].hourly.time, (s) => s * 1000);
+  // a model answers with plain names, or with names ending in its id
+  const col = (h, v) => h[v] ?? h[`${v}_${model}`] ?? [];
+  const allTimes = wind[0].hourly.time;
+  const ok = (t) => wind.every((p) => col(p.hourly, 'wind_speed_10m')[t] != null && col(p.hourly, 'wind_direction_10m')[t] != null);
+  // keep only the hours the model actually covers
+  let first = 0, last = allTimes.length - 1;
+  while (first <= last && !ok(first)) first++;
+  while (last > first && !ok(last)) last--;
+  const name = modelInfo(model).name;
+  if (last - first < 6) throw new Error(`Le modèle ${name} n’a pas de prévision pour cette zone. Choisis un autre modèle.`);
+  const times = Float64Array.from(allTimes.slice(first, last + 1), (s) => s * 1000);
   const nt = times.length;
   const u = new Float32Array(n * nt), v = new Float32Array(n * nt), g = new Float32Array(n * nt);
   for (let p = 0; p < n; p++) {
     const h = wind[p].hourly;
+    const S = col(h, 'wind_speed_10m'), D = col(h, 'wind_direction_10m'), Gu = col(h, 'wind_gusts_10m');
+    let s = 0, d = 0, gu = 0;
     for (let t = 0; t < nt; t++) {
-      const s = h.wind_speed_10m[t] ?? 0, d = ((h.wind_direction_10m[t] ?? 0) * Math.PI) / 180;
+      const k = t + first;
+      // a missing hour keeps the previous value
+      if (S[k] != null && D[k] != null) { s = S[k]; d = (D[k] * Math.PI) / 180; }
+      gu = Gu[k] ?? s;
       // vector pointing where the wind blows to
       u[p * nt + t] = -s * Math.sin(d);
       v[p * nt + t] = -s * Math.cos(d);
-      g[p * nt + t] = h.wind_gusts_10m[t] ?? s;
+      g[p * nt + t] = Math.max(s, gu);
     }
   }
-  const out = { ...grid, lats: undefined, lons: undefined, times, nt, u, v, g, fetchedAt: Date.now(), marine: null };
+  const out = { ...grid, lats: undefined, lons: undefined, times, nt, u, v, g, fetchedAt: Date.now(), marine: null, model };
   if (marine && marine.length === n) {
     const mt = Float64Array.from(marine[0].hourly.time, (s) => s * 1000);
     const mnt = mt.length;
