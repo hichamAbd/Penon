@@ -6,6 +6,7 @@ import { loadSettings, saveSettings, plans, session, DEFAULTS } from './store.js
 import { SHOALS } from './zones.js';
 import { declination } from './magvar.js';
 import { toGPX } from './gpx.js';
+import { REEF_STEPS, GUST_MARGIN } from './polar.js';
 
 /* ---------- helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -758,7 +759,9 @@ function openSettings() {
   openPanel('Réglages', `
     <h3 class="section-title">Bateau</h3>
     <div class="field"><span class="flabel">Longueur</span>${seg('len', S.boat.length, [[11, '11 m'], [12, '12 m'], [13, '13 m']])}</div>
-    <div class="field"><span class="flabel">Ris dans la grand-voile</span>${seg('reefs', S.boat.reefs, [[2, '2 ris'], [3, '3 ris']])}</div>
+    <div class="field"><span class="flabel">Bandes de ris sur ta grand-voile</span>${seg('reefs', S.boat.reefs, [[2, '2 bandes'], [3, '3 bandes']])}
+      <span class="help">C’est le nombre de ris que tu peux prendre au maximum. Penon ne t’en proposera jamais plus.</span>
+      <div id="reef-guide">${reefGuide(S.boat.reefs)}</div></div>
     <div class="field"><label class="switch" for="genn">Gennaker à bord <input type="checkbox" id="genn" ${S.boat.gennaker ? 'checked' : ''}></label></div>
 
     <h3 class="section-title">Limites</h3>
@@ -797,7 +800,7 @@ function openSettings() {
   const on = (id, ev, fn) => $(id).addEventListener(ev, fn);
   const changed = () => { saveSettings(S); if (state.result) state.stale = true; chart.redraw(); };
   document.querySelectorAll('input[name="len"]').forEach((i) => (i.onchange = () => { S.boat.length = +i.value; changed(); }));
-  document.querySelectorAll('input[name="reefs"]').forEach((i) => (i.onchange = () => { S.boat.reefs = +i.value; changed(); }));
+  document.querySelectorAll('input[name="reefs"]').forEach((i) => (i.onchange = () => { S.boat.reefs = +i.value; $('reef-guide').innerHTML = reefGuide(S.boat.reefs); changed(); }));
   on('genn', 'change', (e) => { S.boat.gennaker = e.target.checked; changed(); });
   const slider = (id, set, fmt) => on(id, 'input', (e) => { set(+e.target.value); $(`${id}-o`).textContent = fmt(+e.target.value); changed(); });
   slider('maxw', (v) => (S.limits.maxWind = v), (v) => `${v} nœuds`);
@@ -809,6 +812,17 @@ function openSettings() {
   on('dauto', 'change', (e) => { S.declination.auto = e.target.checked; $('dman').hidden = e.target.checked; changed(); });
   on('dval', 'change', (e) => { const v = parseFloat(String(e.target.value).replace(',', '.')); if (!Number.isNaN(v)) { S.declination.value = Math.max(-10, Math.min(10, v)); changed(); } });
   on('reset', 'click', () => { state.settings = structuredClone(DEFAULTS); saveSettings(state.settings); if (state.result) state.stale = true; chart.redraw(); openSettings(); toast('Réglages de départ rétablis.'); });
+}
+
+/** Table of the wind strengths at which Penon takes each reef. */
+function reefGuide(reefs) {
+  const cols = reefs >= 3 ? [0, 1, 2] : [0, 1];
+  return `<table class="reef-table">
+    <caption>Quand Penon fait prendre un ris (vent réel moyen, en nœuds)</caption>
+    <thead><tr><th scope="col">Allure</th>${cols.map((c) => `<th scope="col">${c + 1}<sup>${c ? 'e' : 'er'}</sup> ris</th>`).join('')}</tr></thead>
+    <tbody>${REEF_STEPS.map((s) => `<tr><th scope="row">${esc(s.label)}</th>${cols.map((c) => `<td>${s.wind[c]}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table>
+  <span class="help">Les rafales comptent aussi : si elles dépassent le vent moyen de plus de ${GUST_MARGIN} nœuds, Penon réduit plus tôt. ${reefs < 3 ? 'Au-delà du 2<sup>e</sup> ris, il fait rouler davantage le génois.' : ''} Chaque prise de ris apparaît dans la feuille de route.</span>`;
 }
 
 /* ---------- panel and toast ---------- */

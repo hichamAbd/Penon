@@ -31,6 +31,15 @@ function bracket(arr, v) {
 
 export const MIN_TWA = 38;
 
+/** Wind (kn) at which a reef is taken, by point of sail: 1st, 2nd, 3rd reef. */
+export const REEF_STEPS = [
+  { label: 'Près et bon plein', upTo: 70, wind: [16, 21, 27] },
+  { label: 'Travers et largue', upTo: 120, wind: [19, 24, 30] },
+  { label: 'Grand largue et vent arrière', upTo: 181, wind: [22, 27, 33] },
+];
+/** Gusts count once they are this much above the mean wind. */
+export const GUST_MARGIN = 6;
+
 /** Boat speed through the water (knots) under sail. */
 export function boatSpeed(twa, tws, boat) {
   const a = Math.abs(twa);
@@ -74,8 +83,8 @@ export function allure(twa) {
 export function sailPlan(twa, tws, gust, boat, motor) {
   if (motor) return { motor: true, reef: 0, genoa: 0, gennaker: false, mainDown: true };
   const a = Math.abs(twa);
-  const w = Math.max(tws, gust - 6);
-  const t = a < 70 ? [16, 21, 27] : a < 120 ? [19, 24, 30] : [22, 27, 33];
+  const w = Math.max(tws, gust - GUST_MARGIN);
+  const t = REEF_STEPS.find((s) => a < s.upTo).wind;
   let reef = w >= t[2] ? 3 : w >= t[1] ? 2 : w >= t[0] ? 1 : 0;
   const maxReef = boat.reefs || 2;
   reef = Math.min(reef, maxReef);

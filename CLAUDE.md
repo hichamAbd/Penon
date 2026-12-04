@@ -43,7 +43,7 @@ Public repo: no personal data. Plain HTML/CSS/JS, no build step.
 - `js/router.js` — routing: time-dependent A* on a grid of (cell, tack/engine) states, 32 headings, polar + current + limits,
   harbour exits by flood fill through channels (`connector`), corner removal, simulation. Runs in `js/worker.js`.
 - `js/plan.js` — key points, sail plan with hysteresis, engine smoothing, hourly points, tidal passage alerts.
-- `js/polar.js` — generic 12 m cruiser polar (scaled by length), sail plan thresholds, trim tips, allure names.
+- `js/polar.js` — generic 12 m cruiser polar (scaled by length), reef thresholds `REEF_STEPS` (also shown as a table in Réglages), trim tips, allure names.
 - `js/magvar.js` — WMM 2025 declination (checked against the WMM test value).
 - `js/zones.js` — tidal passages (alerts) and shoal circles (avoided). Approximate, hand-placed.
 - `js/store.js`, `js/gpx.js`, `sw.js`, `manifest.webmanifest`, `icons/`.

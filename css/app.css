@@ -302,6 +302,13 @@ input[type="range"] { width: 100%; margin: 12px 0 2px; accent-color: var(--route
 }
 .switch input:checked { background: var(--route); }
 .switch input:checked::before { transform: translateX(20px); }
+.reef-table { width: 100%; border-collapse: collapse; margin: 14px 0 4px; font-size: 14px; }
+.reef-table caption { text-align: left; color: var(--ink-2); font-size: 13px; padding-bottom: 6px; }
+.reef-table th, .reef-table td { padding: 8px 4px; border-bottom: 1px solid var(--rule); text-align: right; font-weight: 400; }
+.reef-table thead th { color: var(--ink-2); font-size: 13px; }
+.reef-table th[scope="row"], .reef-table thead th:first-child { text-align: left; }
+.reef-table td { font-weight: 500; font-variant-numeric: tabular-nums; }
+.reef-table sup { font-size: 0.7em; }
 .about { font-size: 14px; color: var(--ink-2); }
 .about a { color: var(--ink); }
 
